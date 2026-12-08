@@ -2837,16 +2837,23 @@
             const { PDFName, PDFHexString, PDFDict, PDFArray, PDFNumber } = PDFLib;
             const ctx = doc.context;
             const ocg = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFHexString.fromText('View arrows') }));
-            // register the group in the document's layer list, keeping any layers the plan already has
-            let ocp = doc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict);
-            if (!ocp) {
-                ocp = ctx.obj({ OCGs: [], D: { Order: [], ON: [] } });
-                doc.catalog.set(PDFName.of('OCProperties'), ocp);
-            }
-            ocp.lookupMaybe(PDFName.of('OCGs'), PDFArray).push(ocg);
-            const dict = ocp.lookupMaybe(PDFName.of('D'), PDFDict);
-            dict.lookupMaybe(PDFName.of('Order'), PDFArray).push(ocg);
-            dict.lookupMaybe(PDFName.of('ON'), PDFArray).push(ocg);
+            // register the group in the document's layer list. A plan's own layer settings may be partial
+            // (missing OCGs, D, Order or ON), so every list is created when absent and existing layers are kept.
+            const listIn = (dict, key) => {
+                let a = dict.lookupMaybe(PDFName.of(key), PDFArray);
+                if (!a) { a = ctx.obj([]); dict.set(PDFName.of(key), a); }
+                return a;
+            };
+            const dictIn = (dict, key) => {
+                let d = dict.lookupMaybe(PDFName.of(key), PDFDict);
+                if (!d) { d = ctx.obj({}); dict.set(PDFName.of(key), d); }
+                return d;
+            };
+            const ocp = dictIn(doc.catalog, 'OCProperties');
+            listIn(ocp, 'OCGs').push(ocg);
+            const dflt = dictIn(ocp, 'D');
+            listIn(dflt, 'Order').push(ocg);
+            listIn(dflt, 'ON').push(ocg);
 
             // the page's resources (possibly inherited from the page tree) get a Properties entry for the group
             const findInherited = (name) => {
