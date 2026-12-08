@@ -11,7 +11,7 @@
     <script src="libs/jszip.min.js"></script>
     <link rel="stylesheet" href="libs/leaflet.css">
     <script src="libs/leaflet.js"></script>
-    <script src="sample-project/hollywood_bowl.sample.js"></script>  <!-- optional: lets the start screen offer the sample project -->
+    <script src="sample-project/hollywood_bowl.sample.js"></script>  <!-- lets the start screen offer the sample; the one-file and offline downloads leave it out -->
     <style>
         /* Map Photos: app-specific layout on top of the Archive / Draft system */
         :root { --inspector-width: 300px; }
@@ -187,7 +187,13 @@
         .import-actions .btn { flex: 1; }
         .photo-help { font-family: var(--font-editorial); font-style: italic; font-size: 13px; line-height: 1.4; color: var(--graphite); margin-bottom: var(--space-3); }
 
-        .photo-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 8px; }
+        .photo-grid { display: grid; grid-template-columns: repeat(var(--cols, 2), 1fr); gap: 12px 8px; }
+        .sidebar { position: relative; }
+        .sidebar-resizer { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 20; }
+        .sidebar-resizer:hover, .sidebar-resizer.dragging { background: var(--blue-light); opacity: 0.6; }
+        .filter-row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+        .filter-label { font-family: var(--font-technical); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--graphite); width: 64px; }
+        .seg[aria-pressed="true"] { background: var(--ink-black); color: var(--sheet); }
         .photo-card { min-width: 0; cursor: grab; }
         .photo-thumbnail {
             aspect-ratio: 1;
@@ -589,6 +595,7 @@
             </main>
 
             <aside class="sidebar">
+                <div class="sidebar-resizer" id="sidebar-resizer" title="Drag to make the photo panel wider"></div>
                 <div class="sidebar-content">
                     <div class="section">
                         <div class="section-title">Layers</div>
@@ -657,6 +664,15 @@
                             </label>
                         </div>
                         <div class="photo-help">Drag a photo anywhere on the plan. Hover a photo to enlarge it. Double-click a placed photo to take it off the plan.</div>
+                        <div class="filter-row"><span class="filter-label">Show</span>
+                            <button class="btn btn-sm seg" data-placed="placed">Placed</button>
+                            <button class="btn btn-sm seg" data-placed="unplaced">Not placed</button>
+                        </div>
+                        <div class="filter-row"><span class="filter-label">Plan as</span>
+                            <button class="btn btn-sm seg" data-override="dots">Dots</button>
+                            <button class="btn btn-sm seg" data-override="photos">Photos</button>
+                        </div>
+                        <div class="photo-help">Press a selected option again to clear it. "Plan as" changes this view only; the PDF uses the Settings choice.</div>
                         <div class="photo-grid" id="photo-grid"></div>
                     </div>
                 </div>
@@ -687,12 +703,21 @@
                 </div>
             </div>
             <div class="setting-row">
+                <label>Plan shows placed photos as</label>
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                    <button class="btn btn-sm seg" data-plan-mode="dots">Numbered dots</button>
+                    <button class="btn btn-sm seg" data-plan-mode="photos">Photos</button>
+                </div>
+                <div class="hint" style="margin-top:6px;">Dots: each photo is a numbered circle, and the PDF gets numbered key pages after the plan. Photos: the photos themselves sit on the plan and in the PDF, with no numbers or key pages.</div>
+            </div>
+            <div class="setting-row">
                 <label class="check" style="margin-top:0"><input type="checkbox" id="autosave-toggle" checked> Auto-save to this browser (local cache)</label>
                 <div id="autosave-status" class="hint" style="margin-top:4px;"></div>
                 <div class="stack">
                     <button class="btn" id="clear-cache-btn">Clear the browser copy</button>
                     <button class="btn" id="save-copy-btn">Save JSON as a new file…</button>
                     <button class="btn" id="save-download-btn">Download JSON (no dialog)</button>
+                    <button class="btn" id="app-html-btn">Download the app as one HTML file (blank)</button>
                     <button class="btn" id="html-export-btn">Download offline package (.zip)</button>
                     <button class="btn" id="photos-zip-btn">Download renamed photos as a ZIP</button>
                 </div>
@@ -804,6 +829,9 @@
         let currentTool = null;
         let isDrawing = false;
         let currentRegion = null;
+        let planDisplay = 'dots';   // saved with the project: placed photos are numbered dots or the photos themselves
+        let planOverride = null;    // photos panel: a local view override, null, 'dots' or 'photos'
+        let placedFilter = null;    // photos panel: null, 'placed' or 'unplaced'
         let numberRoutes = [], nextRouteId = 1, currentRoute = null;   // numbering routes (plan points) and the one being drawn
         let panState = null;
         let draggedPhotoId = null;
@@ -2445,6 +2473,60 @@
         }
 
         // ---------- Photos: sidebar ----------
+        // The photo panel's left edge can be dragged: the wider it is, the more columns the photo grid shows.
+        const SIDEBAR_MIN = 260;
+        function applySidebarWidth(w) {
+            const max = Math.min(900, Math.round(window.innerWidth * 0.75));
+            const px = Math.min(max, Math.max(SIDEBAR_MIN, Math.round(w)));
+            document.documentElement.style.setProperty('--inspector-width', px + 'px');
+            document.documentElement.style.setProperty('--cols', String(Math.min(6, Math.max(2, Math.floor((px - 28) / 120)))));
+            return px;
+        }
+        try { applySidebarWidth(parseInt(localStorage.getItem('mapphotos-sidebar'), 10) || 300); } catch (err) { applySidebarWidth(300); }
+        const sidebarResizer = document.getElementById('sidebar-resizer');
+        let sidebarDragging = false;
+        sidebarResizer.addEventListener('pointerdown', (e) => {
+            sidebarDragging = true;
+            sidebarResizer.setPointerCapture(e.pointerId);
+            sidebarResizer.classList.add('dragging');
+            e.preventDefault();
+        });
+        sidebarResizer.addEventListener('pointermove', (e) => { if (sidebarDragging) applySidebarWidth(window.innerWidth - e.clientX); });
+        const endSidebarDrag = () => {
+            if (!sidebarDragging) return;
+            sidebarDragging = false;
+            sidebarResizer.classList.remove('dragging');
+            try { localStorage.setItem('mapphotos-sidebar', String(parseInt(getComputedStyle(document.documentElement).getPropertyValue('--inspector-width'), 10))); } catch (err) { /* private mode */ }
+        };
+        sidebarResizer.addEventListener('pointerup', endSidebarDrag);
+        sidebarResizer.addEventListener('pointercancel', endSidebarDrag);
+
+        // How placed photos show on the plan: numbered dots or the photos themselves. The photos panel can override it locally.
+        const markerMode = () => planOverride || planDisplay;
+        function syncDisplayButtons() {
+            document.querySelectorAll('[data-override]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.override === planOverride)));
+            document.querySelectorAll('[data-placed]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.placed === placedFilter)));
+            document.querySelectorAll('[data-plan-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.planMode === planDisplay)));
+        }
+        document.querySelectorAll('[data-plan-mode]').forEach((b) => b.addEventListener('click', () => {
+            planDisplay = b.dataset.planMode;
+            syncDisplayButtons();
+            renderMarkers();
+            scheduleAutosave();
+        }));
+        document.querySelectorAll('[data-override]').forEach((b) => b.addEventListener('click', () => {
+            const v = b.dataset.override;
+            planOverride = planOverride === v ? null : v;
+            syncDisplayButtons();
+            renderMarkers();
+        }));
+        document.querySelectorAll('[data-placed]').forEach((b) => b.addEventListener('click', () => {
+            const v = b.dataset.placed;
+            placedFilter = placedFilter === v ? null : v;
+            syncDisplayButtons();
+            updatePhotoGrid();
+        }));
+
         function updatePhotoGrid() {
             renumberKeys();
             updateRouteList();
@@ -2453,11 +2535,11 @@
             document.getElementById('photo-count').textContent = photos.length
                 ? `(${photos.filter((p) => p.pos).length} placed / ${photos.length}${geotagged ? `, ${geotagged} geotagged` : ''})` : '';
 
-            const shown = photos.filter(isShown);
+            const shown = photos.filter(isShown).filter((p) => (placedFilter === 'placed' ? !!p.pos : placedFilter === 'unplaced' ? !p.pos : true));
             const grid = document.getElementById('photo-grid');
 
             if (!shown.length) {
-                grid.innerHTML = photos.length ? '<p class="empty-note" style="grid-column: 1/-1;">No photos in selected regions</p>' : '';
+                grid.innerHTML = photos.length ? '<p class="empty-note" style="grid-column: 1/-1;">No photos match the filters</p>' : '';
             } else {
                 grid.innerHTML = shown.map((p) => {
                     const r = regionOf(p);
@@ -2587,7 +2669,7 @@
         }
 
         function screenSize(p) {
-            if (!p.key) return markerSize(p);
+            if (!p.key || markerMode() === 'photos') return markerSize(p);
             const d = keyDiameter();
             return { w: d, h: d };
         }
@@ -2707,13 +2789,14 @@
                 const el = document.createElement('div');
                 el.dataset.id = p.id;
                 const selCls = p.id === selectedPhotoId ? ' selected' : '';
-                if (p.key) {
+                if (p.key && markerMode() === 'dots') {
                     el.className = 'photo-marker key-marker' + selCls;
                     el.title = `${p.key} · ${p.name}`;
                     el.innerHTML = `<span>${p.key}</span>`;
                 } else {
                     el.className = 'photo-marker' + selCls;
-                    el.innerHTML = p.thumb ? `<img src="${p.thumb}" alt="">` : `<div class="photo-fallback">${escapeHtml(p.name)}</div>`;
+                    const src = markerMode() === 'photos' && p.preview ? p.preview : p.thumb;
+                    el.innerHTML = src ? `<img src="${src}" alt="">` : `<div class="photo-fallback">${escapeHtml(p.name)}</div>`;
                 }
                 const first = tagsFor(p)[0];
                 if (first) el.style.outline = `3px solid ${first.color}`;
@@ -2878,12 +2961,20 @@
                 page.drawCircle({ x: cx, y: cy, size: dot / 2, color: ink });
                 const label = String(it.key), fs = dot * 0.45;
                 page.drawText(label, { x: cx - bold.widthOfTextAtSize(label, fs) / 2, y: cy - fs * 0.35, size: fs, font: bold, color: sheet });
-                // photo, fitted to its box beside the dot
-                const img = await doc.embedJpg(await jpegBytesFor(it.photo.image, 900));
-                const sz = img.scaleToFit(photoW, photoH);
-                const px = x0 + dot + gap, py = yTop - sz.height;
-                page.drawRectangle({ x: px - 1, y: py - 1, width: sz.width + 2, height: sz.height + 2, color: ink });
-                page.drawImage(img, { x: px, y: py, width: sz.width, height: sz.height });
+                // photo, fitted to its box beside the dot; a photo whose file is missing keeps its place as a grey box
+                let sz, px, py;
+                if (it.photo.image) {
+                    const img = await doc.embedJpg(await jpegBytesFor(it.photo.image, 900));
+                    sz = img.scaleToFit(photoW, photoH);
+                    px = x0 + dot + gap; py = yTop - sz.height;
+                    page.drawRectangle({ x: px - 1, y: py - 1, width: sz.width + 2, height: sz.height + 2, color: ink });
+                    page.drawImage(img, { x: px, y: py, width: sz.width, height: sz.height });
+                } else {
+                    sz = { width: photoW * 0.8, height: photoH * 0.5 };
+                    px = x0 + dot + gap; py = yTop - sz.height;
+                    page.drawRectangle({ x: px, y: py, width: sz.width, height: sz.height, borderColor: grey, borderWidth: 0.6, color: sheet });
+                    page.drawText('FILE MISSING', { x: px + 8, y: py + sz.height / 2 - 4, size: 9, font: bold, color: grey });
+                }
                 // caption under the photo
                 const r = regionOf(it.photo);
                 const when = new Date(it.photo.timestamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -2945,6 +3036,17 @@
                     a.set(PDFName.of('Rect'), doc.context.obj([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]));
                 });
             }
+        }
+
+        // Photo mode: the photo itself at its on-screen size (hi-res JPEG, drawn smaller), centred on its position
+        async function addPlanPhoto(doc, page, p, X, Y) {
+            if (!p.image) return;
+            const { rgb } = PDFLib;
+            const img = await doc.embedJpg(await jpegBytesFor(p.image, 1600));
+            const sz = markerSize(p);
+            const x0 = p.pos.x - sz.w / 2, y0 = p.pos.y - sz.h / 2;   // top-left, plan units
+            page.drawRectangle({ x: X(x0) - 0.6, y: Y(y0 + sz.h) - 0.6, width: sz.w + 1.2, height: sz.h + 1.2, color: rgb(0.22, 0.22, 0.2) });
+            page.drawImage(img, { x: X(x0), y: Y(y0 + sz.h), width: sz.w, height: sz.h });
         }
 
         // View-angle arrows as their own PDF layer (an optional content group named "View arrows", on by default).
@@ -3080,7 +3182,7 @@
                 // Richard's version: each placed photo is a numbered dot on the plan (a movable annotation)
                 const dots = photos.filter((p) => p.pos && p.key).sort((a, b) => a.key - b.key);
                 const dotR = keyDiameter() / 2;
-                for (const p of dots) {
+                for (const p of planDisplay === 'dots' ? dots : []) {
                     const r = regionOf(p);
                     const time = new Date(p.timestamp).toLocaleTimeString([], { timeStyle: 'short' });
                     addDotStamp(doc, page, {
@@ -3091,12 +3193,12 @@
                         name: `mapphotos-${timeStamp()}-${p.key}`
                     });
                 }
+                if (planDisplay !== 'dots') for (const p of dots) await addPlanPhoto(doc, page, p, X, Y);
                 // View-angle arrows, on their own layer
                 const withView = dots.filter((p) => p.view);
                 if (withView.length) addArrowLayer(doc, page, withView, X, Y, dotR);
-                // Key page(s): the photos, side by side with their numbers
-                const placed = dots.filter((p) => p.preview);
-                if (placed.length) await addKeyPages(doc, placed.map((p) => ({ key: p.key, photo: p })), `${pdfName}`);
+                // Key page(s): every placed photo, side by side with its number (dots mode only)
+                if (planDisplay === 'dots' && dots.length) await addKeyPages(doc, dots.map((p) => ({ key: p.key, photo: p })), `${pdfName}`);
 
                 const out = await doc.save();
                 const d = new Date();
@@ -3109,8 +3211,11 @@
                 a.click();
                 a.remove();
                 setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-                const skipped = photos.filter((p) => p.pos && !p.preview).length;
-                setSaveStatus(`Downloaded ${a.download} (${dots.length} numbered dot${dots.length === 1 ? '' : 's'} on the plan, ${placed.length} photo${placed.length === 1 ? '' : 's'} on the key page${skipped ? `; ${skipped} skipped, file missing` : ''}) to your Downloads folder`);
+                const n = dots.length, plural = (k) => (k === 1 ? '' : 's');
+                const note = planDisplay === 'dots'
+                    ? `${n} numbered dot${plural(n)} on the plan, ${n} on the key page${plural(n)}`
+                    : `${n} photo${plural(n)} on the plan, no key pages`;
+                setSaveStatus(`Downloaded ${a.download} (${note}) to your Downloads folder`);
             } catch (err) {
                 setSaveStatus('Could not build the PDF: ' + err.message, false);
             } finally {
@@ -3211,6 +3316,22 @@
             }
         }
         document.getElementById('html-export-btn').addEventListener('click', downloadOfflinePackage);
+
+        // The whole app in one HTML file, with no plan or photos: open it offline and load a PDF as usual
+        async function downloadAppHtml() {
+            closeSettings();
+            setSaveStatus('Building the app file…');
+            try {
+                const html = await inlineAssets(APP_SNAPSHOT);
+                const name = 'Map Photos.html';
+                const blob = new Blob([html], { type: 'text/html' });
+                downloadBlob(blob, name);
+                setSaveStatus(`Downloaded ${name} (${fmtBytes(blob.size)}). Open it in any browser; no internet is needed except for the Map view.`);
+            } catch (err) {
+                setSaveStatus('Could not build the app file: the page could not read its own libraries (' + describeError(err) + '). Open the app from its web address and try again.', false);
+            }
+        }
+        document.getElementById('app-html-btn').addEventListener('click', downloadAppHtml);
 
         // ---------- Export: renamed photos ----------
         const IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/bmp': 'bmp' };
@@ -3380,7 +3501,7 @@
                     page_width: round(pageW),
                     page_height: round(pageH)
                 },
-                settings: { photo_size_percent_of_page_width: photoSizePct },
+                settings: { photo_size_percent_of_page_width: photoSizePct, plan_display: planDisplay },
                 regions: regions.map(regionJson),
                 active_scheme: activeSchemeId,
                 schemes: schemes.map((s) => ({ id: s.id, name: s.name, regions: s.regions.map(regionJson) })),
@@ -3471,6 +3592,9 @@
             updateMarkupList();
             selectedRegionFilters.clear();
             setPhotoSize(json.settings && json.settings.photo_size_percent_of_page_width ? json.settings.photo_size_percent_of_page_width : 5, false);
+            planDisplay = json.settings && json.settings.plan_display === 'photos' ? 'photos' : 'dots';
+            planOverride = null;
+            syncDisplayButtons();
             importBatches = (json.import_batches || []).map((b) => ({ batch: b.batch, imported_at: fromIso(b.imported_at), source: b.source, photo_count: b.photo_count }));
             photos = [];
             const used = new Set();
