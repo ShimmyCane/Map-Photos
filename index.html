@@ -2765,6 +2765,68 @@
             }
         }
 
+        // View-angle arrows as their own PDF layer (an optional content group named "View arrows", on by default).
+        // Acrobat and Bluebeam list it in the Layers panel and can switch it off. Each arrow starts at its dot.
+        function addArrowLayer(doc, page, items, X, Y, d) {
+            const { PDFName, PDFHexString, PDFDict, PDFArray, PDFNumber } = PDFLib;
+            const ctx = doc.context;
+            const ocg = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFHexString.fromText('View arrows') }));
+            // register the group in the document's layer list, keeping any layers the plan already has
+            let ocp = doc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict);
+            if (!ocp) {
+                ocp = ctx.obj({ OCGs: [], D: { Order: [], ON: [] } });
+                doc.catalog.set(PDFName.of('OCProperties'), ocp);
+            }
+            ocp.lookupMaybe(PDFName.of('OCGs'), PDFArray).push(ocg);
+            const dict = ocp.lookupMaybe(PDFName.of('D'), PDFDict);
+            dict.lookupMaybe(PDFName.of('Order'), PDFArray).push(ocg);
+            dict.lookupMaybe(PDFName.of('ON'), PDFArray).push(ocg);
+
+            // the page's resources (possibly inherited from the page tree) get a Properties entry for the group
+            const findInherited = (name) => {
+                let node = page.node;
+                while (node) {
+                    const v = node.get(PDFName.of(name));
+                    if (v !== undefined) return v;
+                    const parent = node.get(PDFName.of('Parent'));
+                    node = parent ? ctx.lookup(parent, PDFDict) : null;
+                }
+                return undefined;
+            };
+            let res = ctx.lookup(findInherited('Resources'), PDFDict);
+            if (!res) res = ctx.obj({});
+            page.node.set(PDFName.of('Resources'), res);
+            let props = res.lookupMaybe(PDFName.of('Properties'), PDFDict);
+            if (!props) { props = ctx.obj({}); res.set(PDFName.of('Properties'), props); }
+            props.set(PDFName.of('ArrowsLayer'), ocg);
+
+            // the arrows themselves, drawn in plan units (same geometry as on screen)
+            const sheet = '0.98 0.973 0.949', ink = '0.141 0.141 0.129';
+            const sw = d * 0.04, head = d * 0.35;
+            const f = (n) => n.toFixed(2);
+            let ops = '/OC /ArrowsLayer BDC\nq\n1 J 1 j\n';
+            items.forEach((p) => {
+                const v = p.view;
+                const rad = v.deg * Math.PI / 180;
+                const ux = Math.sin(rad), uy = -Math.cos(rad);
+                const tip = { x: p.pos.x + v.len * ux, y: p.pos.y + v.len * uy };
+                const base = { x: tip.x - ux * head, y: tip.y - uy * head };
+                const w1 = { x: base.x - uy * head * 0.5, y: base.y + ux * head * 0.5 };
+                const w2 = { x: base.x + uy * head * 0.5, y: base.y - ux * head * 0.5 };
+                const s = { x: X(p.pos.x), y: Y(p.pos.y) }, b = { x: X(base.x), y: Y(base.y) };
+                const t = { x: X(tip.x), y: Y(tip.y) }, a = { x: X(w1.x), y: Y(w1.y) }, c = { x: X(w2.x), y: Y(w2.y) };
+                // pale halo under the line, so it reads over the aerial photo as on screen
+                ops += `${sheet} RG ${f(sw * 2.4)} w ${f(s.x)} ${f(s.y)} m ${f(b.x)} ${f(b.y)} l S\n`;
+                ops += `${ink} RG ${f(sw)} w ${f(s.x)} ${f(s.y)} m ${f(b.x)} ${f(b.y)} l S\n`;
+                ops += `${ink} rg ${ink} RG ${f(sw * 0.6)} w ${f(t.x)} ${f(t.y)} m ${f(a.x)} ${f(a.y)} l ${f(c.x)} ${f(c.y)} l h b\n`;
+            });
+            ops += 'Q\nEMC\n';
+            const stream = ctx.register(ctx.flateStream(new TextEncoder().encode(ops)));
+            const old = page.node.get(PDFName.of('Contents'));
+            const olds = old instanceof PDFArray ? old.asArray() : (old ? [old] : []);
+            page.node.set(PDFName.of('Contents'), ctx.obj([...olds, stream]));
+        }
+
         async function downloadPdf() {
             if (!pdfBytes) return showToast('Load a PDF first');
             const btn = document.getElementById('download-btn');
@@ -2840,6 +2902,9 @@
                         name: `mapphotos-${timeStamp()}-${p.key}`
                     });
                 }
+                // View-angle arrows, on their own layer
+                const withView = dots.filter((p) => p.view);
+                if (withView.length) addArrowLayer(doc, page, withView, X, Y, dotR);
                 // Key page(s): the photos, side by side with their numbers
                 const placed = dots.filter((p) => p.preview);
                 if (placed.length) await addKeyPages(doc, placed.map((p) => ({ key: p.key, photo: p })), `${pdfName}`);
