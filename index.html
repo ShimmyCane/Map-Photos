@@ -11,7 +11,6 @@
     <script src="libs/jszip.min.js"></script>
     <link rel="stylesheet" href="libs/leaflet.css">
     <script src="libs/leaflet.js"></script>
-    <script src="sample-project/hollywood_bowl.sample.js"></script>  <!-- optional: lets the start screen offer the sample project -->
     <style>
         /* Map Photos: app-specific layout on top of the Archive / Draft system */
         :root { --inspector-width: 300px; }
@@ -717,6 +716,7 @@
                     <button class="btn" id="clear-cache-btn">Clear the browser copy</button>
                     <button class="btn" id="save-copy-btn">Save JSON as a new file…</button>
                     <button class="btn" id="save-download-btn">Download JSON (no dialog)</button>
+                    <button class="btn" id="app-html-btn">Download the app as one HTML file (blank)</button>
                     <button class="btn" id="html-export-btn">Download offline package (.zip)</button>
                     <button class="btn" id="photos-zip-btn">Download renamed photos as a ZIP</button>
                 </div>
@@ -3315,6 +3315,22 @@
             }
         }
         document.getElementById('html-export-btn').addEventListener('click', downloadOfflinePackage);
+
+        // The whole app in one HTML file, with no plan or photos: open it offline and load a PDF as usual
+        async function downloadAppHtml() {
+            closeSettings();
+            setSaveStatus('Building the app file…');
+            try {
+                const html = await inlineAssets(APP_SNAPSHOT);
+                const name = 'Map Photos.html';
+                const blob = new Blob([html], { type: 'text/html' });
+                downloadBlob(blob, name);
+                setSaveStatus(`Downloaded ${name} (${fmtBytes(blob.size)}). Open it in any browser; no internet is needed except for the Map view.`);
+            } catch (err) {
+                setSaveStatus('Could not build the app file: the page could not read its own libraries (' + describeError(err) + '). Open the app from its web address and try again.', false);
+            }
+        }
+        document.getElementById('app-html-btn').addEventListener('click', downloadAppHtml);
 
         // ---------- Export: renamed photos ----------
         const IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/bmp': 'bmp' };

@@ -83,3 +83,4 @@ Legend: [x] built and checked in headless Edge · [ ] not built · [?] built, ne
 - [x] Settings → "Plan shows placed photos as": numbered dots or the photos themselves (saved with the project)
 - [x] Photos panel: Show placed / not placed, and a local "Plan as" Dots/Photos override (press again to clear)
 - [x] PDF: dots mode numbers every placed photo and always adds the key pages (a missing file keeps its box); photo mode draws the photos on the plan with no numbers or key pages
+- [x] Sample project removed from the app. Settings → "Download the app as one HTML file (blank)" gives one file, no plan or photos, that opens from disk; load a PDF in it as usual
