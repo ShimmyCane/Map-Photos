@@ -79,3 +79,7 @@ Legend: [x] built and checked in headless Edge · [ ] not built · [?] built, ne
 - [x] Whole app as one HTML file (Settings: "Download the whole app as one HTML file"): libraries, plan and every photo inside, original file names kept; opens from disk with the project loaded. Needs the app opened from a web address (or the folder next to libs/) to bundle the libraries
 - [x] Offline package (.zip, Settings → Download offline package): `offline mapper.html` runs with no internet and no other files; `<plan> project.html` is the same app with the current project inside. Map view tiles still need internet
 - [x] Numbering routes (route tool): draw lines in the order photos should be numbered; each placed photo joins its nearest route and is numbered along it in the drawn direction; routes are taken in the order drawn; numbers update automatically; saved as `number_routes` in the JSON
+- [x] Photo panel: drag its left edge to widen it; the grid goes to 2–6 columns
+- [x] Settings → "Plan shows placed photos as": numbered dots or the photos themselves (saved with the project)
+- [x] Photos panel: Show placed / not placed, and a local "Plan as" Dots/Photos override (press again to clear)
+- [x] PDF: dots mode numbers every placed photo and always adds the key pages (a missing file keeps its box); photo mode draws the photos on the plan with no numbers or key pages
