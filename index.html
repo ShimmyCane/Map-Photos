@@ -423,6 +423,7 @@
         <symbol id="i-loader-circle" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></symbol>
         <symbol id="i-map-pin" viewBox="0 0 24 24"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" /> <circle cx="12" cy="10" r="3" /></symbol>
         <symbol id="i-maximize-2" viewBox="0 0 24 24"><path d="M15 3h6v6" /> <path d="m21 3-7 7" /> <path d="m3 21 7-7" /> <path d="M9 21H3v-6" /></symbol>
+        <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="3" /><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" /><circle cx="18" cy="5" r="3" /></symbol>
         <symbol id="i-pen-tool" viewBox="0 0 24 24"><path d="m18 13-.654-4.736a4 4 0 00-2.756-3.266l-9.163-2.9a2 2 0 00-2.017.493l-.82.819a2 2 0 00-.492 2.017l2.9 9.163a4 4 0 003.266 2.756L13 18" /> <path d="M18.648 12.352a1.205 1.205 0 011.704 0l1.296 1.296a1.205 1.205 0 010 1.704l-6.296 6.296a1.205 1.205 0 01-1.704 0l-1.296-1.296a1.205 1.205 0 010-1.704z" /> <path d="m3 3 6.586 6.586" /> <circle cx="11" cy="11" r="2" /></symbol>
         <symbol id="i-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /> <path d="M3 3v5h5" /></symbol>
         <symbol id="i-save" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" /> <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" /> <path d="M7 3v4a1 1 0 0 0 1 1h7" /></symbol>
@@ -483,6 +484,7 @@
                 <div class="rule"></div>
                 <button class="tool-btn" id="pan-btn" title="Pan: drag to move the plan"><svg class="icon"><use href="#i-hand"/></svg></button>
                 <button class="tool-btn" id="polyline-btn" title="Polyline region: click points, double-click to close"><svg class="icon"><use href="#i-pen-tool"/></svg></button>
+                <button class="tool-btn" id="route-btn" title="Numbering route: click points in the order photos should be numbered, double-click to finish"><svg class="icon"><use href="#i-route"/></svg></button>
                 <button class="tool-btn" id="box-btn" title="Box region: drag a rectangle"><svg class="icon"><use href="#i-square"/></svg></button>
                 <div class="rule"></div>
                 <button class="tool-btn" id="select-btn" title="Pointer: click a photo on the plan or in the list to select it, then drag it or tag it"><svg class="icon"><use href="#i-mouse-pointer-2"/></svg></button>
@@ -622,6 +624,10 @@
                         <div id="markup-list"></div>
                     </div>
                     <div class="section">
+                        <div class="section-title">Numbering routes <span id="route-count"></span></div>
+                        <div id="route-list"></div>
+                    </div>
+                    <div class="section">
                         <div class="section-title">Filter by region</div>
                         <div id="region-filters"></div>
                     </div>
@@ -687,7 +693,7 @@
                     <button class="btn" id="clear-cache-btn">Clear the browser copy</button>
                     <button class="btn" id="save-copy-btn">Save JSON as a new file…</button>
                     <button class="btn" id="save-download-btn">Download JSON (no dialog)</button>
-                    <button class="btn" id="html-export-btn">Download the whole app as one HTML file</button>
+                    <button class="btn" id="html-export-btn">Download offline package (.zip)</button>
                     <button class="btn" id="photos-zip-btn">Download renamed photos as a ZIP</button>
                 </div>
                 <label class="check"><input type="checkbox" id="plain-downloads-toggle"> Always use plain browser downloads for Save and Download photos (skip the save/folder dialogs)</label>
@@ -798,6 +804,7 @@
         let currentTool = null;
         let isDrawing = false;
         let currentRegion = null;
+        let numberRoutes = [], nextRouteId = 1, currentRoute = null;   // numbering routes (plan points) and the one being drawn
         let panState = null;
         let draggedPhotoId = null;
 
@@ -981,6 +988,8 @@
         function redrawAnnotations() {
             annotCtx.clearRect(0, 0, annotationCanvas.width, annotationCanvas.height);
             regions.forEach((r) => drawRegion(r, false));
+            numberRoutes.forEach((r, k) => drawRoute(r, k + 1, false));
+            if (currentRoute) drawRoute(currentRoute, numberRoutes.length + 1, true);
             annotations.forEach((a) => drawAnnotation(a, false));
             if (currentAnn) drawAnnotation(currentAnn, true);
             if (currentRegion && (currentRegion.type === 'box' || currentRegion.points.length > 0)) {
@@ -1121,6 +1130,97 @@
             redrawAnnotations();
             scheduleAutosave();
         }
+        // ---------- Numbering routes ----------
+        // Draw the order photos should be numbered in: click points along it, double-click to finish. A placed photo belongs to
+        // its nearest route; photos on a route are numbered along it in the direction it was drawn.
+        function routeHit(pt) {
+            let best = null;
+            numberRoutes.forEach((r, k) => {
+                let acc = 0;
+                for (let i = 0; i < r.points.length - 1; i++) {
+                    const a = r.points[i], b = r.points[i + 1];
+                    const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy, L = Math.sqrt(L2);
+                    const t = L2 ? Math.min(1, Math.max(0, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / L2)) : 0;
+                    const d = Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
+                    if (!best || d < best.dist) best = { k, s: acc + t * L, dist: d };
+                    acc += L;
+                }
+            });
+            return best;
+        }
+
+        function drawRoute(r, n, preview) {
+            const z = zoomLevel, P = pal();
+            const col = preview ? P.ochre : P.red;
+            annotCtx.save();
+            annotCtx.strokeStyle = col;
+            annotCtx.fillStyle = col;
+            annotCtx.lineWidth = 2;
+            if (r.points.length >= 2) {
+                annotCtx.setLineDash([8, 5]);
+                annotCtx.beginPath();
+                r.points.forEach((pt, i) => (i ? annotCtx.lineTo(pt.x * z, pt.y * z) : annotCtx.moveTo(pt.x * z, pt.y * z)));
+                annotCtx.stroke();
+                annotCtx.setLineDash([]);
+                // arrowhead at the end: the direction photos are numbered in
+                const a = r.points[r.points.length - 2], b = r.points[r.points.length - 1];
+                const ang = Math.atan2(b.y - a.y, b.x - a.x), ex = b.x * z, ey = b.y * z, hl = 12;
+                annotCtx.beginPath();
+                annotCtx.moveTo(ex, ey);
+                annotCtx.lineTo(ex - hl * Math.cos(ang - 0.45), ey - hl * Math.sin(ang - 0.45));
+                annotCtx.lineTo(ex - hl * Math.cos(ang + 0.45), ey - hl * Math.sin(ang + 0.45));
+                annotCtx.closePath();
+                annotCtx.fill();
+            }
+            // label at the start
+            const s0 = r.points[0], label = `Route ${n}`;
+            annotCtx.font = '600 11px "IBM Plex Mono", monospace';
+            const tw = annotCtx.measureText(label).width;
+            annotCtx.fillStyle = P.sheet;
+            annotCtx.fillRect(s0.x * z + 6, s0.y * z - 18, tw + 8, 15);
+            annotCtx.lineWidth = 1;
+            annotCtx.strokeRect(s0.x * z + 6, s0.y * z - 18, tw + 8, 15);
+            annotCtx.fillStyle = P.inkBlack;
+            annotCtx.fillText(label, s0.x * z + 10, s0.y * z - 7);
+            annotCtx.restore();
+        }
+
+        function finishRoute() {
+            const pts = currentRoute.points;
+            // the two clicks of a double-click each added a point; drop the duplicate
+            while (pts.length > 1) {
+                const a = pts[pts.length - 1], b = pts[pts.length - 2];
+                if (Math.hypot(a.x - b.x, a.y - b.y) * zoomLevel >= 6) break;
+                pts.pop();
+            }
+            if (pts.length >= 2) numberRoutes.push({ id: nextRouteId++, points: pts });
+            currentRoute = null;
+            routesChanged();
+        }
+        function routesChanged() { updatePhotoGrid(); redrawAnnotations(); }
+        function deleteRoute(id) { numberRoutes = numberRoutes.filter((r) => r.id !== id); routesChanged(); }
+        function clearRoutes() {
+            if (!confirm('Delete all numbering routes? Photos go back to placement order.')) return;
+            numberRoutes = [];
+            routesChanged();
+        }
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && currentRoute) { currentRoute = null; redrawAnnotations(); }
+        });
+
+        function updateRouteList() {
+            const counts = numberRoutes.map(() => 0);
+            photos.forEach((p) => { const h = p.pos && routeHit(p.pos); if (h) counts[h.k]++; });
+            document.getElementById('route-count').textContent = numberRoutes.length ? `(${numberRoutes.length})` : '';
+            document.getElementById('route-list').innerHTML = numberRoutes.map((r, k) => `
+                <div class="region-item markup-item">
+                    <span class="region-label"><span class="markup-kind">Route ${k + 1}</span>${counts[k]} photo${counts[k] === 1 ? '' : 's'}, ${r.points.length} points</span>
+                    <span class="markup-actions"><button class="btn btn-danger btn-sm" onclick="deleteRoute(${r.id})">Delete</button></span>
+                </div>
+            `).join('') + (numberRoutes.length > 1 ? '<button class="btn btn-sm" style="margin-top:4px" onclick="clearRoutes()">Clear all routes</button>' : '')
+                || '<p class="empty-note">None yet. Use the route tool to draw the order photos should be numbered in.</p>';
+        }
+
         function updateMarkupList() {
             const kind = { note: 'Note', arrow: 'Arrow', cloud: 'Cloud' };
             document.getElementById('markup-count').textContent = annotations.length ? `(${annotations.length})` : '';
@@ -1144,10 +1244,10 @@
             annotationCanvas.style.cursor = !currentTool || currentTool === 'pan' ? 'grab' : currentTool !== 'select' ? 'crosshair' : 'default';
             container.classList.toggle('tool-active', !!currentTool);
             container.classList.toggle('select-mode', currentTool === 'select');
-            ['pan', 'select', 'polyline', 'box', 'note', 'arrow', 'cloud'].forEach((t) => document.getElementById(t + '-btn').classList.toggle('active', currentTool === t));
+            ['pan', 'select', 'polyline', 'route', 'box', 'note', 'arrow', 'cloud'].forEach((t) => document.getElementById(t + '-btn').classList.toggle('active', currentTool === t));
             redrawAnnotations();
         }
-        ['pan', 'select', 'polyline', 'box', 'note', 'arrow', 'cloud'].forEach((t) => document.getElementById(t + '-btn').addEventListener('click', () => setTool(t)));
+        ['pan', 'select', 'polyline', 'route', 'box', 'note', 'arrow', 'cloud'].forEach((t) => document.getElementById(t + '-btn').addEventListener('click', () => setTool(t)));
 
         document.getElementById('clear-regions-btn').addEventListener('click', () => {
             regions.length = 0;
@@ -1170,6 +1270,10 @@
             } else if (currentTool === 'polyline') {
                 if (!currentRegion) currentRegion = { type: 'polyline', points: [p], closed: false };
                 else currentRegion.points.push(p);
+                redrawAnnotations();
+            } else if (currentTool === 'route') {
+                if (!currentRoute) currentRoute = { points: [p] };
+                else currentRoute.points.push(p);
                 redrawAnnotations();
             } else if (currentTool === 'box') {
                 currentRegion = { type: 'box', x: p.x, y: p.y, width: 0, height: 0 };
@@ -1234,6 +1338,7 @@
         });
 
         annotationCanvas.addEventListener('dblclick', () => {
+            if (currentTool === 'route' && currentRoute) { finishRoute(); return; }
             if (currentTool === 'polyline' && currentRegion) {
                 // the two clicks of a double-click each added a point; drop the duplicate
                 const pts = currentRegion.points;
@@ -2341,6 +2446,8 @@
 
         // ---------- Photos: sidebar ----------
         function updatePhotoGrid() {
+            renumberKeys();
+            updateRouteList();
             photos.sort((a, b) => a.timestamp - b.timestamp);
             const geotagged = photos.filter((p) => p.gps).length;
             document.getElementById('photo-count').textContent = photos.length
@@ -2452,11 +2559,20 @@
             if (!p.key) p.key = nextKeyNo++;
         }
 
-        // When a placed photo is removed from the plan, the numbers after it move down, so the key never has gaps
+        // Numbers follow the plan. With numbering routes, each placed photo belongs to its nearest route; routes are taken in
+        // the order drawn, and photos on a route are numbered along it in the direction it was drawn. Without routes, numbers
+        // keep placement order. Either way the numbers have no gaps, so removing a photo moves the numbers after it down.
         function renumberKeys() {
-            const placed = photos.filter((p) => p.pos).sort((a, b) => (a.key || 1e9) - (b.key || 1e9));
-            placed.forEach((p, i) => { p.key = i + 1; });
-            nextKeyNo = placed.length + 1;
+            const placed = photos.filter((p) => p.pos);
+            if (numberRoutes.length) {
+                const rows = placed.map((p) => ({ p, hit: routeHit(p.pos) })).filter((r) => r.hit);
+                rows.sort((a, b) => a.hit.k - b.hit.k || a.hit.s - b.hit.s || a.p.timestamp - b.p.timestamp);
+                rows.forEach((r, i) => { r.p.key = i + 1; });
+                nextKeyNo = rows.length + 1;
+            } else {
+                placed.sort((a, b) => (a.key || 1e9) - (b.key || 1e9)).forEach((p, i) => { p.key = i + 1; });
+                nextKeyNo = placed.length + 1;
+            }
         }
 
         // Photo size (used for the PDF image)
@@ -3057,29 +3173,44 @@
             return html.replace('</head>', () => `<script type="text/plain" id="pdfjs-worker">${worker}<\/script></head>`);
         }
 
-        async function exportHtml() {
-            if (!pdfBytes) return showToast('Load a PDF first');
+        // The project as an embedded data block, for a copy of the app that opens with that project loaded
+        async function projectDataTag() {
+            const json = projectToJson();
+            json.embedded = { plan: await dataUrlOf(new Blob([pdfBytes], { type: 'application/pdf' })), photos: [] };
+            for (const p of photos) json.embedded.photos.push(p.image ? await dataUrlOf(p.image) : null);
+            const data = JSON.stringify(json).replace(/</g, '\\u003c');
+            return `<script type="application/json" id="embedded-project">${data}<\/script>`;
+        }
+
+        // Offline package (.zip): "offline mapper.html" is the app alone (load a PDF and photos in it);
+        // "<plan> project.html" is the same app with the current project inside, when a plan is loaded.
+        async function downloadOfflinePackage() {
             closeSettings();
-            setSaveStatus('Building the HTML file (this can take a moment with many photos)…');
+            setSaveStatus('Building the offline package (this can take a moment with many photos)…');
+            let bundle;
             try {
-                const json = projectToJson();
-                json.embedded = { plan: await dataUrlOf(new Blob([pdfBytes], { type: 'application/pdf' })), photos: [] };
-                for (const p of photos) json.embedded.photos.push(p.image ? await dataUrlOf(p.image) : null);
-                const data = JSON.stringify(json).replace(/</g, '\\u003c');
-                let html = APP_SNAPSHOT, bundled = true;
-                try { html = await inlineAssets(APP_SNAPSHOT); } catch (err) { bundled = false; }
-                html = html.replace('</head>', () => `<script type="application/json" id="embedded-project">${data}<\/script></head>`);
-                const blob = new Blob([html], { type: 'text/html' });
-                const name = `${pdfName}_mapphotos_${timeStamp()}.html`;
-                downloadBlob(blob, name);
-                setSaveStatus(bundled
-                    ? `Downloaded ${name} (${fmtBytes(blob.size)}). Open it in any browser to see the whole project, photos included.`
-                    : `Downloaded ${name} (${fmtBytes(blob.size)}), but the libraries were not included: the page could not read its own files (it was opened from disk). Keep this file in the Map-Photos folder next to libs/, or open the app from a web address to export a single file.`, bundled);
+                bundle = await inlineAssets(APP_SNAPSHOT);
             } catch (err) {
-                setSaveStatus('Could not build the HTML file: ' + describeError(err), false);
+                return setSaveStatus('Could not build the offline package: the page could not read its own libraries (' + describeError(err) + '). Open the app from its web address and try again.', false);
+            }
+            try {
+                const zip = new JSZip();
+                zip.file('offline mapper.html', bundle);
+                if (pdfBytes) {
+                    const tag = await projectDataTag();
+                    zip.file(`${pdfName} project.html`, bundle.replace('</head>', () => tag + '</head>'));
+                }
+                const readme = 'Map Photos, offline\r\n\r\nOpen "offline mapper.html" in Chrome, Edge or Firefox to use the app without internet.\r\nIt needs no other files. The Map view shows its own map tiles only when online.\r\n';
+                zip.file('README.txt', readme);
+                const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+                const name = `Map Photos offline ${timeStamp()}.zip`;
+                downloadBlob(blob, name);
+                setSaveStatus(`Downloaded ${name} (${fmtBytes(blob.size)}). Unzip it and open "offline mapper.html" offline.`);
+            } catch (err) {
+                setSaveStatus('Could not build the offline package: ' + describeError(err), false);
             }
         }
-        document.getElementById('html-export-btn').addEventListener('click', exportHtml);
+        document.getElementById('html-export-btn').addEventListener('click', downloadOfflinePackage);
 
         // ---------- Export: renamed photos ----------
         const IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/bmp': 'bmp' };
@@ -3265,6 +3396,7 @@
                     : a.type === 'arrow'
                         ? { id: a.id, type: 'arrow', x1: round(a.x1), y1: round(a.y1), x2: round(a.x2), y2: round(a.y2) }
                         : { id: a.id, type: 'cloud', x: round(a.x), y: round(a.y), width: round(a.width), height: round(a.height) })),
+                number_routes: numberRoutes.map((r) => ({ id: r.id, points: r.points.map((pt) => ({ x: round(pt.x), y: round(pt.y) })) })),
                 import_batches: importBatches.map((b) => ({ batch: b.batch, imported_at: iso(b.imported_at), source: b.source, photo_count: b.photo_count })),
                 photos: photos.map((p) => {
                     const r = regionOf(p);
@@ -3331,6 +3463,10 @@
             selectedPhotoId = null;
             annotations = (json.annotations || []).filter((a) => ['note', 'arrow', 'cloud'].includes(a.type)).map((a, i) => ({ ...a, id: Number.isInteger(a.id) ? a.id : i + 1 }));
             nextAnnotId = annotations.reduce((m, a) => Math.max(m, a.id), 0) + 1;
+            numberRoutes = (json.number_routes || []).filter((r) => Array.isArray(r.points) && r.points.length >= 2)
+                .map((r, i) => ({ id: Number.isInteger(r.id) ? r.id : i + 1, points: r.points.map((pt) => ({ x: pt.x, y: pt.y })) }));
+            nextRouteId = numberRoutes.reduce((m, r) => Math.max(m, r.id), 0) + 1;
+            currentRoute = null;
             currentAnn = null;
             updateMarkupList();
             selectedRegionFilters.clear();
