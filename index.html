@@ -91,6 +91,10 @@
 
         /* Photos on the plan */
         #marker-layer { position: absolute; inset: 0; pointer-events: none; }
+        /* View-angle arrows: their own layer, between the markup and the photo dots */
+        #arrow-layer { position: absolute; top: 0; left: 0; pointer-events: none; overflow: visible; }
+        #arrow-layer .arrow-handle { pointer-events: auto; cursor: grab; }
+        #arrows-btn[aria-pressed="false"] { opacity: 0.45; }
         .photo-marker {
             position: absolute;
             pointer-events: auto;
@@ -462,6 +466,9 @@
                 <button class="btn" id="link-btn" style="display:none" title="Some photos in this project are missing. Point to their files.">
                     <svg class="icon"><use href="#i-link"/></svg><span>Link files</span>
                 </button>
+                <button class="btn" id="arrows-btn" aria-pressed="true" title="Show or hide the view-angle arrows on the plan">
+                    <svg class="icon"><use href="#i-arrow-up-right"/></svg><span>Arrows</span>
+                </button>
                 <button class="btn" id="settings-toolbar-btn" title="Settings">
                     <svg class="icon"><use href="#i-sliders-horizontal"/></svg><span>Settings</span>
                 </button>
@@ -503,6 +510,7 @@
                     <div class="canvas-container" id="canvas-container">
                         <canvas id="pdf-canvas"></canvas>
                         <canvas id="annotation-canvas"></canvas>
+                        <svg id="arrow-layer" xmlns="http://www.w3.org/2000/svg"></svg>
                         <div id="marker-layer"></div>
                     </div>
                     <div id="empty-hint">
@@ -1408,6 +1416,7 @@
             selectedPhotoId = id;
             markerLayer.querySelectorAll('.photo-marker').forEach((m) => m.classList.toggle('selected', +m.dataset.id === id));
             document.querySelectorAll('.photo-card').forEach((c) => c.classList.toggle('selected', +c.dataset.id === id));
+            renderArrows();
             renderInspector();
         }
 
@@ -2429,6 +2438,87 @@
             if (p.key) el.style.fontSize = Math.max(7, h * zoomLevel * 0.5) + 'px';
         }
 
+        // ---------- View-angle arrows ----------
+        // A placed photo's arrow starts at its dot and points the way the photo was taken.
+        // The arrow is { deg, len } in plan units: deg is clockwise from the top of the plan, len is the length.
+        // Select a dot to show its arrow tip; drag the tip to aim it, double-click the tip to remove the arrow.
+        const arrowLayer = document.getElementById('arrow-layer');
+        let arrowsOn = true;
+        try { arrowsOn = localStorage.getItem('mapphotos-arrows') !== '0'; } catch (err) { /* private mode */ }
+        function setArrowsOn(on) {
+            arrowsOn = on;
+            document.getElementById('arrows-btn').setAttribute('aria-pressed', String(on));
+            arrowLayer.style.display = on ? '' : 'none';
+            try { localStorage.setItem('mapphotos-arrows', on ? '1' : '0'); } catch (err) { /* ignore */ }
+            renderArrows();
+        }
+        document.getElementById('arrows-btn').addEventListener('click', () => setArrowsOn(!arrowsOn));
+        setArrowsOn(arrowsOn);
+
+        const arrowTip = (p, v) => ({ x: p.pos.x + v.len * Math.sin(v.deg * Math.PI / 180), y: p.pos.y - v.len * Math.cos(v.deg * Math.PI / 180) });
+
+        function renderArrows() {
+            arrowLayer.innerHTML = '';
+            arrowLayer.setAttribute('viewBox', `0 0 ${pageW} ${pageH}`);
+            arrowLayer.style.width = pageW * zoomLevel + 'px';
+            arrowLayer.style.height = pageH * zoomLevel + 'px';
+            if (!arrowsOn || !pageW) return;
+            const d = keyDiameter();
+            const sw = d * 0.04, head = d * 0.35, handle = d * 0.18;
+            let svg = '';
+            photos.filter((p) => p.pos && isShown(p) && tabOK(p) && visOK(p)).forEach((p) => {
+                const selected = p.id === selectedPhotoId;
+                // a selected photo without an arrow shows a dashed default arrow pointing up the plan
+                const v = p.view || (selected ? { deg: 0, len: d * 1.6 } : null);
+                if (!v) return;
+                const tip = arrowTip(p, v);
+                const ux = Math.sin(v.deg * Math.PI / 180), uy = -Math.cos(v.deg * Math.PI / 180);
+                const bx = tip.x - ux * head, by = tip.y - uy * head;
+                const wing = (s) => `${(bx + -uy * head * 0.5 * s).toFixed(2)},${(by + ux * head * 0.5 * s).toFixed(2)}`;
+                const dash = p.view ? '' : ` stroke-dasharray="${(d * 0.12).toFixed(2)} ${(d * 0.08).toFixed(2)}"`;
+                svg += `<g data-id="${p.id}">`
+                    + `<line x1="${p.pos.x}" y1="${p.pos.y}" x2="${bx.toFixed(2)}" y2="${by.toFixed(2)}" stroke="#FAF8F2" stroke-width="${(sw * 2.4).toFixed(2)}" stroke-linecap="round"/>`
+                    + `<line x1="${p.pos.x}" y1="${p.pos.y}" x2="${bx.toFixed(2)}" y2="${by.toFixed(2)}" stroke="#242421" stroke-width="${sw.toFixed(2)}" stroke-linecap="round"${dash}/>`
+                    + `<polygon points="${tip.x.toFixed(2)},${tip.y.toFixed(2)} ${wing(1)} ${wing(-1)}" fill="${p.view ? '#242421' : 'none'}" stroke="#242421" stroke-width="${(sw * 0.6).toFixed(2)}" stroke-linejoin="round"/>`
+                    + (selected ? `<circle class="arrow-handle" data-id="${p.id}" cx="${tip.x.toFixed(2)}" cy="${tip.y.toFixed(2)}" r="${handle.toFixed(2)}" fill="#FAF8F2" stroke="#242421" stroke-width="${(sw * 0.8).toFixed(2)}"><title>Drag to aim the view angle. Double-click to remove the arrow.</title></circle>` : '')
+                    + '</g>';
+            });
+            arrowLayer.innerHTML = svg;
+        }
+
+        let arrowDrag = null;
+        arrowLayer.addEventListener('pointerdown', (e) => {
+            const h = e.target.closest('.arrow-handle');
+            if (!h || e.button !== 0) return;
+            arrowDrag = { p: photos.find((p) => p.id === +h.dataset.id), pointerId: e.pointerId };
+            h.setPointerCapture(e.pointerId);
+            e.preventDefault();
+        });
+        arrowLayer.addEventListener('pointermove', (e) => {
+            if (!arrowDrag || !arrowDrag.p || !arrowDrag.p.pos) return;
+            const pt = toPlan(e), p = arrowDrag.p;
+            const dx = pt.x - p.pos.x, dy = pt.y - p.pos.y;
+            const minLen = keyDiameter() * 0.5;
+            p.view = {
+                deg: Math.round(((Math.atan2(dx, -dy) * 180 / Math.PI) + 360) % 360 * 10) / 10,
+                len: Math.round(Math.min(Math.max(Math.hypot(dx, dy), minLen), Math.max(pageW, pageH)) * 100) / 100
+            };
+            renderArrows();
+        });
+        const endArrowDrag = () => {
+            if (!arrowDrag) return;
+            arrowDrag = null;
+            scheduleAutosave();
+        };
+        arrowLayer.addEventListener('pointerup', endArrowDrag);
+        arrowLayer.addEventListener('pointercancel', endArrowDrag);
+        arrowLayer.addEventListener('dblclick', (e) => {
+            const h = e.target.closest('.arrow-handle');
+            if (!h) return;
+            const p = photos.find((p) => p.id === +h.dataset.id);
+            if (p) { p.view = null; renderArrows(); scheduleAutosave(); }
+        });
+
         function renderMarkers() {
             markerLayer.innerHTML = '';
             photos.filter((p) => p.pos && isShown(p) && tabOK(p) && visOK(p)).forEach((p) => {
@@ -2448,6 +2538,7 @@
                 placeMarkerEl(el, p);
                 markerLayer.appendChild(el);
             });
+            renderArrows();
         }
 
         let markerDrag = null;
@@ -2468,6 +2559,7 @@
             markerDrag.el.classList.add('dragging');
             markerDrag.p.pos = clampToPage({ x: pt.x + markerDrag.dx, y: pt.y + markerDrag.dy });
             placeMarkerEl(markerDrag.el, markerDrag.p);
+            renderArrows();
         });
         const endMarkerDrag = () => {
             if (!markerDrag) return;
@@ -2977,6 +3069,7 @@
                         aspect_ratio: round(p.aspect),
                         placed: !!p.pos,
                         position: p.pos ? { x: round(p.pos.x), y: round(p.pos.y) } : null,
+                        view: p.view ? { angle_deg: p.view.deg, length: round(p.view.len) } : null,
                         key: p.key || null,
                         region: r ? r.label : null,
                         region_id: r ? r.id : null,
@@ -3063,6 +3156,7 @@
                     gps: jp.gps !== undefined ? jp.gps : (loaded ? loaded.gps : null),
                     camera: jp.camera !== undefined ? jp.camera : (loaded ? loaded.camera : null),
                     pos: jp.position ? { x: jp.position.x, y: jp.position.y } : null,
+                    view: jp.view && Number.isFinite(jp.view.angle_deg) && Number.isFinite(jp.view.length) ? { deg: jp.view.angle_deg, len: jp.view.length } : null,
                     tags: (jp.tags || []).filter((id) => tags.some((t) => t.id === id)),
                     key: Number.isInteger(jp.key) && jp.key > 0 ? jp.key : null,
                     missing: !image
