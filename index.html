@@ -687,7 +687,7 @@
                     <button class="btn" id="clear-cache-btn">Clear the browser copy</button>
                     <button class="btn" id="save-copy-btn">Save JSON as a new file…</button>
                     <button class="btn" id="save-download-btn">Download JSON (no dialog)</button>
-                    <button class="btn" id="html-export-btn">Download the whole app as one HTML file</button>
+                    <button class="btn" id="html-export-btn">Download offline package (.zip)</button>
                     <button class="btn" id="photos-zip-btn">Download renamed photos as a ZIP</button>
                 </div>
                 <label class="check"><input type="checkbox" id="plain-downloads-toggle"> Always use plain browser downloads for Save and Download photos (skip the save/folder dialogs)</label>
@@ -3057,29 +3057,44 @@
             return html.replace('</head>', () => `<script type="text/plain" id="pdfjs-worker">${worker}<\/script></head>`);
         }
 
-        async function exportHtml() {
-            if (!pdfBytes) return showToast('Load a PDF first');
+        // The project as an embedded data block, for a copy of the app that opens with that project loaded
+        async function projectDataTag() {
+            const json = projectToJson();
+            json.embedded = { plan: await dataUrlOf(new Blob([pdfBytes], { type: 'application/pdf' })), photos: [] };
+            for (const p of photos) json.embedded.photos.push(p.image ? await dataUrlOf(p.image) : null);
+            const data = JSON.stringify(json).replace(/</g, '\\u003c');
+            return `<script type="application/json" id="embedded-project">${data}<\/script>`;
+        }
+
+        // Offline package (.zip): "offline mapper.html" is the app alone (load a PDF and photos in it);
+        // "<plan> project.html" is the same app with the current project inside, when a plan is loaded.
+        async function downloadOfflinePackage() {
             closeSettings();
-            setSaveStatus('Building the HTML file (this can take a moment with many photos)…');
+            setSaveStatus('Building the offline package (this can take a moment with many photos)…');
+            let bundle;
             try {
-                const json = projectToJson();
-                json.embedded = { plan: await dataUrlOf(new Blob([pdfBytes], { type: 'application/pdf' })), photos: [] };
-                for (const p of photos) json.embedded.photos.push(p.image ? await dataUrlOf(p.image) : null);
-                const data = JSON.stringify(json).replace(/</g, '\\u003c');
-                let html = APP_SNAPSHOT, bundled = true;
-                try { html = await inlineAssets(APP_SNAPSHOT); } catch (err) { bundled = false; }
-                html = html.replace('</head>', () => `<script type="application/json" id="embedded-project">${data}<\/script></head>`);
-                const blob = new Blob([html], { type: 'text/html' });
-                const name = `${pdfName}_mapphotos_${timeStamp()}.html`;
-                downloadBlob(blob, name);
-                setSaveStatus(bundled
-                    ? `Downloaded ${name} (${fmtBytes(blob.size)}). Open it in any browser to see the whole project, photos included.`
-                    : `Downloaded ${name} (${fmtBytes(blob.size)}), but the libraries were not included: the page could not read its own files (it was opened from disk). Keep this file in the Map-Photos folder next to libs/, or open the app from a web address to export a single file.`, bundled);
+                bundle = await inlineAssets(APP_SNAPSHOT);
             } catch (err) {
-                setSaveStatus('Could not build the HTML file: ' + describeError(err), false);
+                return setSaveStatus('Could not build the offline package: the page could not read its own libraries (' + describeError(err) + '). Open the app from its web address and try again.', false);
+            }
+            try {
+                const zip = new JSZip();
+                zip.file('offline mapper.html', bundle);
+                if (pdfBytes) {
+                    const tag = await projectDataTag();
+                    zip.file(`${pdfName} project.html`, bundle.replace('</head>', () => tag + '</head>'));
+                }
+                const readme = 'Map Photos, offline\r\n\r\nOpen "offline mapper.html" in Chrome, Edge or Firefox to use the app without internet.\r\nIt needs no other files. The Map view shows its own map tiles only when online.\r\n';
+                zip.file('README.txt', readme);
+                const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+                const name = `Map Photos offline ${timeStamp()}.zip`;
+                downloadBlob(blob, name);
+                setSaveStatus(`Downloaded ${name} (${fmtBytes(blob.size)}). Unzip it and open "offline mapper.html" offline.`);
+            } catch (err) {
+                setSaveStatus('Could not build the offline package: ' + describeError(err), false);
             }
         }
-        document.getElementById('html-export-btn').addEventListener('click', exportHtml);
+        document.getElementById('html-export-btn').addEventListener('click', downloadOfflinePackage);
 
         // ---------- Export: renamed photos ----------
         const IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/bmp': 'bmp' };
