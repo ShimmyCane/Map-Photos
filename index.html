@@ -2626,6 +2626,53 @@
             }
         }
 
+        // A page with /Rotate 90, 180 or 270 is made upright in the export, so the plan reads as it does on screen.
+        // Rotate becomes 0, the box takes the visual size, the content is turned to match, and annotation rectangles move with it.
+        // Afterwards the overlay code can use plan units directly: x to the right, y down from the top of the page.
+        function uprightPage(doc, page) {
+            const { PDFName, PDFNumber, PDFArray, PDFDict } = PDFLib;
+            const rot = ((page.getRotation().angle % 360) + 360) % 360;
+            if (rot === 0) return;
+            if (![90, 180, 270].includes(rot)) throw new Error(`unusual page rotation (${rot}°)`);
+            const cb = page.getCropBox();
+            const w0 = cb.width, h0 = cb.height;
+            const Wv = rot === 180 ? w0 : h0, Hv = rot === 180 ? h0 : w0;
+            // unrotated user space -> visual top-left coordinates -> turned clockwise by rot -> bottom-left output coordinates
+            const toOut = (u, v) => {
+                const X = u - cb.x, Y = cb.y + h0 - v;
+                const [X2, Y2] = rot === 90 ? [h0 - Y, X] : rot === 180 ? [w0 - X, h0 - Y] : [Y, w0 - X];
+                return [X2, Hv - Y2];
+            };
+            const [x0, y0] = toOut(0, 0), [x1, y1] = toOut(1, 0), [x2, y2] = toOut(0, 1);
+            const m = [x1 - x0, y1 - y0, x2 - x0, y2 - y0, x0, y0].join(' ');
+
+            const node = page.node;
+            const old = node.get(PDFName.of('Contents'));
+            const olds = old instanceof PDFArray ? old.asArray() : (old ? [old] : []);
+            const enc = (s) => new TextEncoder().encode(s);
+            const pre = doc.context.register(doc.context.flateStream(enc(`q ${m} cm\n`)));
+            const post = doc.context.register(doc.context.flateStream(enc('\nQ\n')));
+            node.set(PDFName.of('Contents'), doc.context.obj([pre, ...olds, post]));
+
+            ['BleedBox', 'TrimBox', 'ArtBox'].forEach((k) => node.delete(PDFName.of(k)));
+            node.set(PDFName.of('MediaBox'), doc.context.obj([0, 0, Wv, Hv]));
+            node.set(PDFName.of('CropBox'), doc.context.obj([0, 0, Wv, Hv]));
+            node.set(PDFName.of('Rotate'), PDFNumber.of(0));
+
+            const annots = node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+            if (annots) {
+                annots.asArray().forEach((ref) => {
+                    const a = doc.context.lookup(ref, PDFDict);
+                    const rect = a && a.lookupMaybe(PDFName.of('Rect'), PDFArray);
+                    if (!rect) return;
+                    const [l, b, r, t] = [0, 1, 2, 3].map((i) => rect.lookup(i, PDFNumber).asNumber());
+                    const pts = [toOut(l, b), toOut(r, b), toOut(l, t), toOut(r, t)];
+                    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+                    a.set(PDFName.of('Rect'), doc.context.obj([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]));
+                });
+            }
+        }
+
         async function downloadPdf() {
             if (!pdfBytes) return showToast('Load a PDF first');
             const btn = document.getElementById('download-btn');
@@ -2637,7 +2684,7 @@
                 const { PDFDocument, StandardFonts, rgb } = PDFLib;
                 const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
                 const page = doc.getPage(currentPage - 1);
-                if (page.getRotation().angle !== 0) throw new Error('rotated pages are not supported for export yet');
+                uprightPage(doc, page);
                 const cb = page.getCropBox();
                 const X = (x) => cb.x + x;
                 const Y = (y) => cb.y + cb.height - y;
