@@ -687,6 +687,7 @@
                     <button class="btn" id="clear-cache-btn">Clear the browser copy</button>
                     <button class="btn" id="save-copy-btn">Save JSON as a new file…</button>
                     <button class="btn" id="save-download-btn">Download JSON (no dialog)</button>
+                    <button class="btn" id="html-export-btn">Download the whole app as one HTML file</button>
                     <button class="btn" id="photos-zip-btn">Download renamed photos as a ZIP</button>
                 </div>
                 <label class="check"><input type="checkbox" id="plain-downloads-toggle"> Always use plain browser downloads for Save and Download photos (skip the save/folder dialogs)</label>
@@ -744,6 +745,15 @@
     </div>
 
     <script>
+        // A file made by "Download the whole app as one HTML file" carries its project in #embedded-project.
+        // Its copy of the page is taken here, before the project is read, so an export never nests another export.
+        let EMBEDDED_JSON = null;
+        const embeddedEl = document.getElementById('embedded-project');
+        if (embeddedEl) {
+            try { EMBEDDED_JSON = JSON.parse(embeddedEl.textContent); } catch (err) { EMBEDDED_JSON = null; }
+            embeddedEl.remove();
+        }
+        const APP_SNAPSHOT = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'libs/pdf.worker.min.js';
 
         // ---------- State ----------
@@ -876,6 +886,31 @@
 
         document.getElementById('zoom-in-btn').addEventListener('click', () => setZoom(zoomLevel * 1.25));
         document.getElementById('zoom-out-btn').addEventListener('click', () => setZoom(zoomLevel / 1.25));
+
+        // Scroll wheel zooms around the pointer, so the spot under the mouse stays under the mouse.
+        // Requests made while a redraw is running are merged: the latest one wins.
+        let zoomRequest = null, zooming = false;
+        async function runZoom() {
+            zooming = true;
+            while (zoomRequest) {
+                const { z, cx, cy } = zoomRequest;
+                zoomRequest = null;
+                const before = container.getBoundingClientRect();
+                const px = (cx - before.left) / zoomLevel, py = (cy - before.top) / zoomLevel;
+                zoomLevel = Math.min(8, Math.max(0.05, z));
+                await renderPDF();
+                const after = container.getBoundingClientRect();
+                wrapper.scrollLeft += after.left - (cx - px * zoomLevel);
+                wrapper.scrollTop += after.top - (cy - py * zoomLevel);
+            }
+            zooming = false;
+        }
+        wrapper.addEventListener('wheel', (e) => {
+            if (!pdfDoc) return;
+            e.preventDefault();
+            zoomRequest = { z: zoomLevel * Math.exp(-e.deltaY * 0.002), cx: e.clientX, cy: e.clientY };
+            if (!zooming) runZoom();
+        }, { passive: false });
         document.getElementById('fit-btn').addEventListener('click', fitToWindow);
 
         // ---------- Coordinates ----------
@@ -1106,7 +1141,7 @@
             currentRegion = null;
             currentAnn = null;
             isDrawing = false;
-            annotationCanvas.style.cursor = currentTool === 'pan' ? 'grab' : currentTool && currentTool !== 'select' ? 'crosshair' : 'default';
+            annotationCanvas.style.cursor = !currentTool || currentTool === 'pan' ? 'grab' : currentTool !== 'select' ? 'crosshair' : 'default';
             container.classList.toggle('tool-active', !!currentTool);
             container.classList.toggle('select-mode', currentTool === 'select');
             ['pan', 'select', 'polyline', 'box', 'note', 'arrow', 'cloud'].forEach((t) => document.getElementById(t + '-btn').classList.toggle('active', currentTool === t));
@@ -1122,7 +1157,12 @@
         });
 
         annotationCanvas.addEventListener('mousedown', (e) => {
-            if (!currentTool) return;
+            if (!currentTool) {
+                // no drawing tool: dragging the empty plan moves the view, the scroll wheel zooms
+                panState = { x: e.clientX, y: e.clientY, sl: wrapper.scrollLeft, st: wrapper.scrollTop };
+                annotationCanvas.style.cursor = 'grabbing';
+                return;
+            }
             const p = toPlan(e);
             if (currentTool === 'pan') {
                 panState = { x: e.clientX, y: e.clientY, sl: wrapper.scrollLeft, st: wrapper.scrollTop };
@@ -2412,6 +2452,13 @@
             if (!p.key) p.key = nextKeyNo++;
         }
 
+        // When a placed photo is removed from the plan, the numbers after it move down, so the key never has gaps
+        function renumberKeys() {
+            const placed = photos.filter((p) => p.pos).sort((a, b) => (a.key || 1e9) - (b.key || 1e9));
+            placed.forEach((p, i) => { p.key = i + 1; });
+            nextKeyNo = placed.length + 1;
+        }
+
         // Photo size (used for the PDF image)
         function markerSize(p) {
             const side = pageW * (photoSizePct / 100);
@@ -2441,7 +2488,7 @@
         // ---------- View-angle arrows ----------
         // A placed photo's arrow starts at its dot and points the way the photo was taken.
         // The arrow is { deg, len } in plan units: deg is clockwise from the top of the plan, len is the length.
-        // Select a dot to show its arrow tip; drag the tip to aim it, double-click the tip to remove the arrow.
+        // Select a dot to show its arrow tip; click the tip, move, and click again to aim it; double-click the tip to remove the arrow.
         const arrowLayer = document.getElementById('arrow-layer');
         let arrowsOn = true;
         try { arrowsOn = localStorage.getItem('mapphotos-arrows') !== '0'; } catch (err) { /* private mode */ }
@@ -2480,38 +2527,57 @@
                     + `<line x1="${p.pos.x}" y1="${p.pos.y}" x2="${bx.toFixed(2)}" y2="${by.toFixed(2)}" stroke="#FAF8F2" stroke-width="${(sw * 2.4).toFixed(2)}" stroke-linecap="round"/>`
                     + `<line x1="${p.pos.x}" y1="${p.pos.y}" x2="${bx.toFixed(2)}" y2="${by.toFixed(2)}" stroke="#242421" stroke-width="${sw.toFixed(2)}" stroke-linecap="round"${dash}/>`
                     + `<polygon points="${tip.x.toFixed(2)},${tip.y.toFixed(2)} ${wing(1)} ${wing(-1)}" fill="${p.view ? '#242421' : 'none'}" stroke="#242421" stroke-width="${(sw * 0.6).toFixed(2)}" stroke-linejoin="round"/>`
-                    + (selected ? `<circle class="arrow-handle" data-id="${p.id}" cx="${tip.x.toFixed(2)}" cy="${tip.y.toFixed(2)}" r="${handle.toFixed(2)}" fill="#FAF8F2" stroke="#242421" stroke-width="${(sw * 0.8).toFixed(2)}"><title>Drag to aim the view angle. Double-click to remove the arrow.</title></circle>` : '')
+                    + (selected ? `<circle class="arrow-handle" data-id="${p.id}" cx="${tip.x.toFixed(2)}" cy="${tip.y.toFixed(2)}" r="${handle.toFixed(2)}" fill="#FAF8F2" stroke="#242421" stroke-width="${(sw * 0.8).toFixed(2)}"><title>Click, move, then click where the arrow should point. Esc cancels. Double-click removes the arrow.</title></circle>` : '')
                     + '</g>';
             });
             arrowLayer.innerHTML = svg;
         }
 
-        let arrowDrag = null;
+        // Aiming: click a photo's arrow tip, move the pointer, then click where the arrow should point.
+        // Escape cancels. The pointer is followed on the window, so passing over other dots does not interrupt it.
+        let aim = null;   // { id, before } while an arrow is being aimed
         arrowLayer.addEventListener('pointerdown', (e) => {
             const h = e.target.closest('.arrow-handle');
             if (!h || e.button !== 0) return;
-            arrowDrag = { p: photos.find((p) => p.id === +h.dataset.id), pointerId: e.pointerId };
-            h.setPointerCapture(e.pointerId);
+            const p = photos.find((x) => x.id === +h.dataset.id);
+            if (!p || !p.pos) return;
             e.preventDefault();
+            e.stopPropagation();
+            aim = { id: p.id, before: p.view ? { ...p.view } : null };
+            renderArrows();
         });
-        arrowLayer.addEventListener('pointermove', (e) => {
-            if (!arrowDrag || !arrowDrag.p || !arrowDrag.p.pos) return;
-            const pt = toPlan(e), p = arrowDrag.p;
+        function setViewToward(p, pt) {
             const dx = pt.x - p.pos.x, dy = pt.y - p.pos.y;
             const minLen = keyDiameter() * 0.5;
             p.view = {
                 deg: Math.round(((Math.atan2(dx, -dy) * 180 / Math.PI) + 360) % 360 * 10) / 10,
                 len: Math.round(Math.min(Math.max(Math.hypot(dx, dy), minLen), Math.max(pageW, pageH)) * 100) / 100
             };
+        }
+        const aimedPhoto = () => (aim ? photos.find((x) => x.id === aim.id) : null);
+        window.addEventListener('pointermove', (e) => {
+            const p = aimedPhoto();
+            if (!p || !p.pos) return;
+            setViewToward(p, toPlan(e));
             renderArrows();
         });
-        const endArrowDrag = () => {
-            if (!arrowDrag) return;
-            arrowDrag = null;
-            scheduleAutosave();
-        };
-        arrowLayer.addEventListener('pointerup', endArrowDrag);
-        arrowLayer.addEventListener('pointercancel', endArrowDrag);
+        window.addEventListener('pointerdown', (e) => {
+            if (!aim) return;
+            // the click that finishes the aim is consumed: it does not also pan, select or start a drag
+            e.preventDefault();
+            e.stopPropagation();
+            const p = aimedPhoto();
+            if (e.button === 0 && p && p.pos) { setViewToward(p, toPlan(e)); scheduleAutosave(); }
+            aim = null;
+            renderArrows();
+        }, true);
+        window.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || !aim) return;
+            const p = aimedPhoto();
+            if (p) p.view = aim.before;
+            aim = null;
+            renderArrows();
+        });
         arrowLayer.addEventListener('dblclick', (e) => {
             const h = e.target.closest('.arrow-handle');
             if (!h) return;
@@ -2573,7 +2639,7 @@
             const el = e.target.closest('.photo-marker');
             if (!el) return;
             const p = photos.find((p) => p.id === +el.dataset.id);
-            if (p) { p.pos = null; hidePopup(); updatePhotoGrid(); }
+            if (p) { p.pos = null; p.key = null; renumberKeys(); hidePopup(); updatePhotoGrid(); }
         });
         markerLayer.addEventListener('mouseover', (e) => {
             const el = e.target.closest('.photo-marker');
@@ -2771,16 +2837,23 @@
             const { PDFName, PDFHexString, PDFDict, PDFArray, PDFNumber } = PDFLib;
             const ctx = doc.context;
             const ocg = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFHexString.fromText('View arrows') }));
-            // register the group in the document's layer list, keeping any layers the plan already has
-            let ocp = doc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict);
-            if (!ocp) {
-                ocp = ctx.obj({ OCGs: [], D: { Order: [], ON: [] } });
-                doc.catalog.set(PDFName.of('OCProperties'), ocp);
-            }
-            ocp.lookupMaybe(PDFName.of('OCGs'), PDFArray).push(ocg);
-            const dict = ocp.lookupMaybe(PDFName.of('D'), PDFDict);
-            dict.lookupMaybe(PDFName.of('Order'), PDFArray).push(ocg);
-            dict.lookupMaybe(PDFName.of('ON'), PDFArray).push(ocg);
+            // register the group in the document's layer list. A plan's own layer settings may be partial
+            // (missing OCGs, D, Order or ON), so every list is created when absent and existing layers are kept.
+            const listIn = (dict, key) => {
+                let a = dict.lookupMaybe(PDFName.of(key), PDFArray);
+                if (!a) { a = ctx.obj([]); dict.set(PDFName.of(key), a); }
+                return a;
+            };
+            const dictIn = (dict, key) => {
+                let d = dict.lookupMaybe(PDFName.of(key), PDFDict);
+                if (!d) { d = ctx.obj({}); dict.set(PDFName.of(key), d); }
+                return d;
+            };
+            const ocp = dictIn(doc.catalog, 'OCProperties');
+            listIn(ocp, 'OCGs').push(ocg);
+            const dflt = dictIn(ocp, 'D');
+            listIn(dflt, 'Order').push(ocg);
+            listIn(dflt, 'ON').push(ocg);
 
             // the page's resources (possibly inherited from the page tree) get a Properties entry for the group
             const findInherited = (name) => {
@@ -2930,6 +3003,83 @@
             }
         }
         document.getElementById('download-btn').addEventListener('click', downloadPdf);
+
+        // ---------- Export: the whole app as one HTML file ----------
+        // The file is this page with the libraries and the project inside. Open it in any browser, no folder needed.
+        // Photos keep their own file names and are stored as they are, so the file is about as big as the photos together.
+        const dataUrlOf = (blob) => new Promise((res, rej) => {
+            const r = new FileReader();
+            r.onload = () => res(r.result);
+            r.onerror = () => rej(r.error);
+            r.readAsDataURL(blob);
+        });
+        const MIME = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf', png: 'image/png', svg: 'image/svg+xml', jpg: 'image/jpeg', gif: 'image/gif' };
+        const extOf = (u) => (u.split('?')[0].split('.').pop() || '').toLowerCase();
+
+        // Replaces each local url(...) in a stylesheet with the file's data, so fonts and images travel with it
+        async function inlineCssUrls(css, cssHref) {
+            const refs = [...new Set([...css.matchAll(/url\(\s*["']?([^"')]+?)["']?\s*\)/g)].map((m) => m[1]))]
+                .filter((u) => !/^(data:|https?:|#)/.test(u));
+            const map = new Map();
+            for (const u of refs) {
+                const r = await fetch(new URL(u, new URL(cssHref, location.href)));
+                if (!r.ok) throw new Error(u);
+                const blob = new Blob([await r.arrayBuffer()], { type: MIME[extOf(u)] || 'application/octet-stream' });
+                map.set(u, await dataUrlOf(blob));
+            }
+            return css.replace(/url\(\s*["']?([^"')]+?)["']?\s*\)/g, (m, u) => (map.has(u) ? `url(${map.get(u)})` : m));
+        }
+
+        // Puts the libraries and stylesheets into the page text. Throws if a file cannot be read (for example, the page was opened from disk).
+        async function inlineAssets(html) {
+            const text = async (url) => {
+                const r = await fetch(new URL(url, location.href));
+                if (!r.ok) throw new Error(url);
+                return r.text();
+            };
+            const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]).filter((h) => /^[\w./-]+$/.test(h));
+            for (const src of scripts) {
+                const tag = `<script src="${src}"><\/script>`;
+                if (src.startsWith('sample-project/')) { html = html.replace(tag, () => ''); continue; }  // the sample is not part of a project file
+                const code = await text(src);
+                if (code.includes('<\/script')) throw new Error(src);
+                html = html.replace(tag, () => `<script>${code}<\/script>`);
+            }
+            const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]).filter((h) => /^[\w./-]+$/.test(h));  // real paths only: the page's own script text also contains this pattern
+            for (const href of links) {
+                const css = await inlineCssUrls(await text(href), href);
+                html = html.replace(`<link rel="stylesheet" href="${href}">`, () => `<style>${css}</style>`);
+            }
+            // pdf.js reads its worker from a blob made from the embedded copy instead of a file
+            const worker = await text('libs/pdf.worker.min.js');
+            if (worker.includes('<\/script')) throw new Error('worker');
+            html = html.replace("'libs/pdf.worker.min.js'", () => "URL.createObjectURL(new Blob([document.getElementById('pdfjs-worker').textContent], { type: 'text/javascript' }))");
+            return html.replace('</head>', () => `<script type="text/plain" id="pdfjs-worker">${worker}<\/script></head>`);
+        }
+
+        async function exportHtml() {
+            if (!pdfBytes) return showToast('Load a PDF first');
+            closeSettings();
+            setSaveStatus('Building the HTML file (this can take a moment with many photos)…');
+            try {
+                const json = projectToJson();
+                json.embedded = { plan: await dataUrlOf(new Blob([pdfBytes], { type: 'application/pdf' })), photos: [] };
+                for (const p of photos) json.embedded.photos.push(p.image ? await dataUrlOf(p.image) : null);
+                const data = JSON.stringify(json).replace(/</g, '\\u003c');
+                let html = APP_SNAPSHOT, bundled = true;
+                try { html = await inlineAssets(APP_SNAPSHOT); } catch (err) { bundled = false; }
+                html = html.replace('</head>', () => `<script type="application/json" id="embedded-project">${data}<\/script></head>`);
+                const blob = new Blob([html], { type: 'text/html' });
+                const name = `${pdfName}_mapphotos_${timeStamp()}.html`;
+                downloadBlob(blob, name);
+                setSaveStatus(bundled
+                    ? `Downloaded ${name} (${fmtBytes(blob.size)}). Open it in any browser to see the whole project, photos included.`
+                    : `Downloaded ${name} (${fmtBytes(blob.size)}), but the libraries were not included: the page could not read its own files (it was opened from disk). Keep this file in the Map-Photos folder next to libs/, or open the app from a web address to export a single file.`, bundled);
+            } catch (err) {
+                setSaveStatus('Could not build the HTML file: ' + describeError(err), false);
+            }
+        }
+        document.getElementById('html-export-btn').addEventListener('click', exportHtml);
 
         // ---------- Export: renamed photos ----------
         const IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/bmp': 'bmp' };
@@ -3555,7 +3705,11 @@
 
         updateRegionsList();
         updateMarkupList();
-        offerResume();
+        if (EMBEDDED_JSON) {
+            openEmbeddedProject(EMBEDDED_JSON).catch((err) => showToast('Could not open this file: ' + err.message));
+        } else {
+            offerResume();
+        }
         // canvas text needs the self-hosted fonts; redraw once they are ready
         if (document.fonts && document.fonts.ready) document.fonts.load('500 11px "IBM Plex Mono"').then(() => redrawAnnotations());
     </script>

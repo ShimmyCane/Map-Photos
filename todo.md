@@ -6,7 +6,7 @@ Legend: [x] built and checked in headless Edge · [ ] not built · [?] built, ne
 - [ ] Homepage with basic instructions (only a "Load a PDF" hint exists)
 
 ## Step 1: Site plan viewer + regions
-- [x] Load PDF, zoom in/out, Fit, Pan (drag to scroll)
+- [x] Load PDF, zoom in/out, Fit, Pan (drag the empty plan with no tool; scroll wheel zooms around the pointer)
 - [x] Regions: polyline (double-click to close) and box (any drag direction), text label
 - [x] Regions stay put when zooming (stored in plan units)
 - [x] Save-as with time suffix: Download PDF gives `<name>_photos_YYYYMMDD-HHMMSS.pdf`
@@ -28,7 +28,7 @@ Legend: [x] built and checked in headless Edge · [ ] not built · [?] built, ne
 - [x] Load a folder of photos (keeps relative paths) as well as individual files; each load is recorded as an import batch
 - [x] Region tag comes from where the photo sits (shown as the region name, "on plan", or "not placed")
 - [x] Region filter checkboxes hide cards and plan markers
-- [x] View-angle arrow on a photo (toggleable): select a dot, drag the tip to aim; arrows are their own layer, toggled by the Arrows button in the header; saved as `view` in the JSON. Exported as a "View arrows" layer in the PDF
+- [x] View-angle arrow on a photo (toggleable): select a dot, click its tip, move, click to aim; arrows are their own layer, toggled by the Arrows button in the header; saved as `view` in the JSON. Exported as a "View arrows" layer in the PDF
 - [x] HEIC/HEIF: converted to JPEG in the page (heic2any); time, GPS and camera are read from the HEIC itself
 - [?] HEIC from a real iPhone (Live Photos, HDR, very large files) and conversion speed with 100+ photos
 - [?] Real phone photos: orientation, EXIF on large files, performance with 100+ photos
@@ -75,3 +75,5 @@ Legend: [x] built and checked in headless Edge · [ ] not built · [?] built, ne
 - [x] Photos/PDFs/exports git-ignored
 - [ ] Add `/04 AI/patterns.md` entry for the headless Playwright + Edge test recipe
 - [ ] Commit (nothing since the last commit is committed)
+- [x] Numbers close the gap when a placed photo is removed (dots after it move down; key page follows)
+- [x] Whole app as one HTML file (Settings: "Download the whole app as one HTML file"): libraries, plan and every photo inside, original file names kept; opens from disk with the project loaded. Needs the app opened from a web address (or the folder next to libs/) to bundle the libraries
