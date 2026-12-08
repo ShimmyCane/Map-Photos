@@ -14,7 +14,7 @@ Legend: [x] built and checked in headless Edge · [ ] not built · [?] built, ne
 - [x] Arrow tool (listed under Markup; saved in JSON; drawn into the PDF)
 - [x] Cloud tool (listed under Markup; saved in JSON; drawn into the PDF)
 - [ ] Multi-page PDFs (page navigation; only page 1 is used)
-- [ ] Rotated PDF pages (export refuses with a message)
+- [x] Rotated PDF pages (90/180/270): the export turns the page upright, so regions, notes and photo dots land where they are on screen (checked in headless Chromium at all four rotations)
 
 ## Step 2: Photos
 - [x] Load jpg / jpeg / png in batches; same file can be re-added
@@ -28,7 +28,7 @@ Legend: [x] built and checked in headless Edge · [ ] not built · [?] built, ne
 - [x] Load a folder of photos (keeps relative paths) as well as individual files; each load is recorded as an import batch
 - [x] Region tag comes from where the photo sits (shown as the region name, "on plan", or "not placed")
 - [x] Region filter checkboxes hide cards and plan markers
-- [ ] View-angle arrow on a photo (toggleable)
+- [x] View-angle arrow on a photo (toggleable): select a dot, drag the tip to aim; arrows are their own layer, toggled by the Arrows button in the header; saved as `view` in the JSON. Exported as a "View arrows" layer in the PDF
 - [x] HEIC/HEIF: converted to JPEG in the page (heic2any); time, GPS and camera are read from the HEIC itself
 - [?] HEIC from a real iPhone (Live Photos, HDR, very large files) and conversion speed with 100+ photos
 - [?] Real phone photos: orientation, EXIF on large files, performance with 100+ photos

@@ -91,6 +91,10 @@
 
         /* Photos on the plan */
         #marker-layer { position: absolute; inset: 0; pointer-events: none; }
+        /* View-angle arrows: their own layer, between the markup and the photo dots */
+        #arrow-layer { position: absolute; top: 0; left: 0; pointer-events: none; overflow: visible; }
+        #arrow-layer .arrow-handle { pointer-events: auto; cursor: grab; }
+        #arrows-btn[aria-pressed="false"] { opacity: 0.45; }
         .photo-marker {
             position: absolute;
             pointer-events: auto;
@@ -462,6 +466,9 @@
                 <button class="btn" id="link-btn" style="display:none" title="Some photos in this project are missing. Point to their files.">
                     <svg class="icon"><use href="#i-link"/></svg><span>Link files</span>
                 </button>
+                <button class="btn" id="arrows-btn" aria-pressed="true" title="Show or hide the view-angle arrows on the plan">
+                    <svg class="icon"><use href="#i-arrow-up-right"/></svg><span>Arrows</span>
+                </button>
                 <button class="btn" id="settings-toolbar-btn" title="Settings">
                     <svg class="icon"><use href="#i-sliders-horizontal"/></svg><span>Settings</span>
                 </button>
@@ -503,6 +510,7 @@
                     <div class="canvas-container" id="canvas-container">
                         <canvas id="pdf-canvas"></canvas>
                         <canvas id="annotation-canvas"></canvas>
+                        <svg id="arrow-layer" xmlns="http://www.w3.org/2000/svg"></svg>
                         <div id="marker-layer"></div>
                     </div>
                     <div id="empty-hint">
@@ -1408,6 +1416,7 @@
             selectedPhotoId = id;
             markerLayer.querySelectorAll('.photo-marker').forEach((m) => m.classList.toggle('selected', +m.dataset.id === id));
             document.querySelectorAll('.photo-card').forEach((c) => c.classList.toggle('selected', +c.dataset.id === id));
+            renderArrows();
             renderInspector();
         }
 
@@ -2429,6 +2438,87 @@
             if (p.key) el.style.fontSize = Math.max(7, h * zoomLevel * 0.5) + 'px';
         }
 
+        // ---------- View-angle arrows ----------
+        // A placed photo's arrow starts at its dot and points the way the photo was taken.
+        // The arrow is { deg, len } in plan units: deg is clockwise from the top of the plan, len is the length.
+        // Select a dot to show its arrow tip; drag the tip to aim it, double-click the tip to remove the arrow.
+        const arrowLayer = document.getElementById('arrow-layer');
+        let arrowsOn = true;
+        try { arrowsOn = localStorage.getItem('mapphotos-arrows') !== '0'; } catch (err) { /* private mode */ }
+        function setArrowsOn(on) {
+            arrowsOn = on;
+            document.getElementById('arrows-btn').setAttribute('aria-pressed', String(on));
+            arrowLayer.style.display = on ? '' : 'none';
+            try { localStorage.setItem('mapphotos-arrows', on ? '1' : '0'); } catch (err) { /* ignore */ }
+            renderArrows();
+        }
+        document.getElementById('arrows-btn').addEventListener('click', () => setArrowsOn(!arrowsOn));
+        setArrowsOn(arrowsOn);
+
+        const arrowTip = (p, v) => ({ x: p.pos.x + v.len * Math.sin(v.deg * Math.PI / 180), y: p.pos.y - v.len * Math.cos(v.deg * Math.PI / 180) });
+
+        function renderArrows() {
+            arrowLayer.innerHTML = '';
+            arrowLayer.setAttribute('viewBox', `0 0 ${pageW} ${pageH}`);
+            arrowLayer.style.width = pageW * zoomLevel + 'px';
+            arrowLayer.style.height = pageH * zoomLevel + 'px';
+            if (!arrowsOn || !pageW) return;
+            const d = keyDiameter();
+            const sw = d * 0.04, head = d * 0.35, handle = d * 0.18;
+            let svg = '';
+            photos.filter((p) => p.pos && isShown(p) && tabOK(p) && visOK(p)).forEach((p) => {
+                const selected = p.id === selectedPhotoId;
+                // a selected photo without an arrow shows a dashed default arrow pointing up the plan
+                const v = p.view || (selected ? { deg: 0, len: d * 1.6 } : null);
+                if (!v) return;
+                const tip = arrowTip(p, v);
+                const ux = Math.sin(v.deg * Math.PI / 180), uy = -Math.cos(v.deg * Math.PI / 180);
+                const bx = tip.x - ux * head, by = tip.y - uy * head;
+                const wing = (s) => `${(bx + -uy * head * 0.5 * s).toFixed(2)},${(by + ux * head * 0.5 * s).toFixed(2)}`;
+                const dash = p.view ? '' : ` stroke-dasharray="${(d * 0.12).toFixed(2)} ${(d * 0.08).toFixed(2)}"`;
+                svg += `<g data-id="${p.id}">`
+                    + `<line x1="${p.pos.x}" y1="${p.pos.y}" x2="${bx.toFixed(2)}" y2="${by.toFixed(2)}" stroke="#FAF8F2" stroke-width="${(sw * 2.4).toFixed(2)}" stroke-linecap="round"/>`
+                    + `<line x1="${p.pos.x}" y1="${p.pos.y}" x2="${bx.toFixed(2)}" y2="${by.toFixed(2)}" stroke="#242421" stroke-width="${sw.toFixed(2)}" stroke-linecap="round"${dash}/>`
+                    + `<polygon points="${tip.x.toFixed(2)},${tip.y.toFixed(2)} ${wing(1)} ${wing(-1)}" fill="${p.view ? '#242421' : 'none'}" stroke="#242421" stroke-width="${(sw * 0.6).toFixed(2)}" stroke-linejoin="round"/>`
+                    + (selected ? `<circle class="arrow-handle" data-id="${p.id}" cx="${tip.x.toFixed(2)}" cy="${tip.y.toFixed(2)}" r="${handle.toFixed(2)}" fill="#FAF8F2" stroke="#242421" stroke-width="${(sw * 0.8).toFixed(2)}"><title>Drag to aim the view angle. Double-click to remove the arrow.</title></circle>` : '')
+                    + '</g>';
+            });
+            arrowLayer.innerHTML = svg;
+        }
+
+        let arrowDrag = null;
+        arrowLayer.addEventListener('pointerdown', (e) => {
+            const h = e.target.closest('.arrow-handle');
+            if (!h || e.button !== 0) return;
+            arrowDrag = { p: photos.find((p) => p.id === +h.dataset.id), pointerId: e.pointerId };
+            h.setPointerCapture(e.pointerId);
+            e.preventDefault();
+        });
+        arrowLayer.addEventListener('pointermove', (e) => {
+            if (!arrowDrag || !arrowDrag.p || !arrowDrag.p.pos) return;
+            const pt = toPlan(e), p = arrowDrag.p;
+            const dx = pt.x - p.pos.x, dy = pt.y - p.pos.y;
+            const minLen = keyDiameter() * 0.5;
+            p.view = {
+                deg: Math.round(((Math.atan2(dx, -dy) * 180 / Math.PI) + 360) % 360 * 10) / 10,
+                len: Math.round(Math.min(Math.max(Math.hypot(dx, dy), minLen), Math.max(pageW, pageH)) * 100) / 100
+            };
+            renderArrows();
+        });
+        const endArrowDrag = () => {
+            if (!arrowDrag) return;
+            arrowDrag = null;
+            scheduleAutosave();
+        };
+        arrowLayer.addEventListener('pointerup', endArrowDrag);
+        arrowLayer.addEventListener('pointercancel', endArrowDrag);
+        arrowLayer.addEventListener('dblclick', (e) => {
+            const h = e.target.closest('.arrow-handle');
+            if (!h) return;
+            const p = photos.find((p) => p.id === +h.dataset.id);
+            if (p) { p.view = null; renderArrows(); scheduleAutosave(); }
+        });
+
         function renderMarkers() {
             markerLayer.innerHTML = '';
             photos.filter((p) => p.pos && isShown(p) && tabOK(p) && visOK(p)).forEach((p) => {
@@ -2448,6 +2538,7 @@
                 placeMarkerEl(el, p);
                 markerLayer.appendChild(el);
             });
+            renderArrows();
         }
 
         let markerDrag = null;
@@ -2468,6 +2559,7 @@
             markerDrag.el.classList.add('dragging');
             markerDrag.p.pos = clampToPage({ x: pt.x + markerDrag.dx, y: pt.y + markerDrag.dy });
             placeMarkerEl(markerDrag.el, markerDrag.p);
+            renderArrows();
         });
         const endMarkerDrag = () => {
             if (!markerDrag) return;
@@ -2626,6 +2718,115 @@
             }
         }
 
+        // A page with /Rotate 90, 180 or 270 is made upright in the export, so the plan reads as it does on screen.
+        // Rotate becomes 0, the box takes the visual size, the content is turned to match, and annotation rectangles move with it.
+        // Afterwards the overlay code can use plan units directly: x to the right, y down from the top of the page.
+        function uprightPage(doc, page) {
+            const { PDFName, PDFNumber, PDFArray, PDFDict } = PDFLib;
+            const rot = ((page.getRotation().angle % 360) + 360) % 360;
+            if (rot === 0) return;
+            if (![90, 180, 270].includes(rot)) throw new Error(`unusual page rotation (${rot}°)`);
+            const cb = page.getCropBox();
+            const w0 = cb.width, h0 = cb.height;
+            const Wv = rot === 180 ? w0 : h0, Hv = rot === 180 ? h0 : w0;
+            // unrotated user space -> visual top-left coordinates -> turned clockwise by rot -> bottom-left output coordinates
+            const toOut = (u, v) => {
+                const X = u - cb.x, Y = cb.y + h0 - v;
+                const [X2, Y2] = rot === 90 ? [h0 - Y, X] : rot === 180 ? [w0 - X, h0 - Y] : [Y, w0 - X];
+                return [X2, Hv - Y2];
+            };
+            const [x0, y0] = toOut(0, 0), [x1, y1] = toOut(1, 0), [x2, y2] = toOut(0, 1);
+            const m = [x1 - x0, y1 - y0, x2 - x0, y2 - y0, x0, y0].join(' ');
+
+            const node = page.node;
+            const old = node.get(PDFName.of('Contents'));
+            const olds = old instanceof PDFArray ? old.asArray() : (old ? [old] : []);
+            const enc = (s) => new TextEncoder().encode(s);
+            const pre = doc.context.register(doc.context.flateStream(enc(`q ${m} cm\n`)));
+            const post = doc.context.register(doc.context.flateStream(enc('\nQ\n')));
+            node.set(PDFName.of('Contents'), doc.context.obj([pre, ...olds, post]));
+
+            ['BleedBox', 'TrimBox', 'ArtBox'].forEach((k) => node.delete(PDFName.of(k)));
+            node.set(PDFName.of('MediaBox'), doc.context.obj([0, 0, Wv, Hv]));
+            node.set(PDFName.of('CropBox'), doc.context.obj([0, 0, Wv, Hv]));
+            node.set(PDFName.of('Rotate'), PDFNumber.of(0));
+
+            const annots = node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+            if (annots) {
+                annots.asArray().forEach((ref) => {
+                    const a = doc.context.lookup(ref, PDFDict);
+                    const rect = a && a.lookupMaybe(PDFName.of('Rect'), PDFArray);
+                    if (!rect) return;
+                    const [l, b, r, t] = [0, 1, 2, 3].map((i) => rect.lookup(i, PDFNumber).asNumber());
+                    const pts = [toOut(l, b), toOut(r, b), toOut(l, t), toOut(r, t)];
+                    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+                    a.set(PDFName.of('Rect'), doc.context.obj([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]));
+                });
+            }
+        }
+
+        // View-angle arrows as their own PDF layer (an optional content group named "View arrows", on by default).
+        // Acrobat and Bluebeam list it in the Layers panel and can switch it off. Each arrow starts at its dot.
+        function addArrowLayer(doc, page, items, X, Y, d) {
+            const { PDFName, PDFHexString, PDFDict, PDFArray, PDFNumber } = PDFLib;
+            const ctx = doc.context;
+            const ocg = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFHexString.fromText('View arrows') }));
+            // register the group in the document's layer list, keeping any layers the plan already has
+            let ocp = doc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict);
+            if (!ocp) {
+                ocp = ctx.obj({ OCGs: [], D: { Order: [], ON: [] } });
+                doc.catalog.set(PDFName.of('OCProperties'), ocp);
+            }
+            ocp.lookupMaybe(PDFName.of('OCGs'), PDFArray).push(ocg);
+            const dict = ocp.lookupMaybe(PDFName.of('D'), PDFDict);
+            dict.lookupMaybe(PDFName.of('Order'), PDFArray).push(ocg);
+            dict.lookupMaybe(PDFName.of('ON'), PDFArray).push(ocg);
+
+            // the page's resources (possibly inherited from the page tree) get a Properties entry for the group
+            const findInherited = (name) => {
+                let node = page.node;
+                while (node) {
+                    const v = node.get(PDFName.of(name));
+                    if (v !== undefined) return v;
+                    const parent = node.get(PDFName.of('Parent'));
+                    node = parent ? ctx.lookup(parent, PDFDict) : null;
+                }
+                return undefined;
+            };
+            let res = ctx.lookup(findInherited('Resources'), PDFDict);
+            if (!res) res = ctx.obj({});
+            page.node.set(PDFName.of('Resources'), res);
+            let props = res.lookupMaybe(PDFName.of('Properties'), PDFDict);
+            if (!props) { props = ctx.obj({}); res.set(PDFName.of('Properties'), props); }
+            props.set(PDFName.of('ArrowsLayer'), ocg);
+
+            // the arrows themselves, drawn in plan units (same geometry as on screen)
+            const sheet = '0.98 0.973 0.949', ink = '0.141 0.141 0.129';
+            const sw = d * 0.04, head = d * 0.35;
+            const f = (n) => n.toFixed(2);
+            let ops = '/OC /ArrowsLayer BDC\nq\n1 J 1 j\n';
+            items.forEach((p) => {
+                const v = p.view;
+                const rad = v.deg * Math.PI / 180;
+                const ux = Math.sin(rad), uy = -Math.cos(rad);
+                const tip = { x: p.pos.x + v.len * ux, y: p.pos.y + v.len * uy };
+                const base = { x: tip.x - ux * head, y: tip.y - uy * head };
+                const w1 = { x: base.x - uy * head * 0.5, y: base.y + ux * head * 0.5 };
+                const w2 = { x: base.x + uy * head * 0.5, y: base.y - ux * head * 0.5 };
+                const s = { x: X(p.pos.x), y: Y(p.pos.y) }, b = { x: X(base.x), y: Y(base.y) };
+                const t = { x: X(tip.x), y: Y(tip.y) }, a = { x: X(w1.x), y: Y(w1.y) }, c = { x: X(w2.x), y: Y(w2.y) };
+                // pale halo under the line, so it reads over the aerial photo as on screen
+                ops += `${sheet} RG ${f(sw * 2.4)} w ${f(s.x)} ${f(s.y)} m ${f(b.x)} ${f(b.y)} l S\n`;
+                ops += `${ink} RG ${f(sw)} w ${f(s.x)} ${f(s.y)} m ${f(b.x)} ${f(b.y)} l S\n`;
+                ops += `${ink} rg ${ink} RG ${f(sw * 0.6)} w ${f(t.x)} ${f(t.y)} m ${f(a.x)} ${f(a.y)} l ${f(c.x)} ${f(c.y)} l h b\n`;
+            });
+            ops += 'Q\nEMC\n';
+            const stream = ctx.register(ctx.flateStream(new TextEncoder().encode(ops)));
+            const old = page.node.get(PDFName.of('Contents'));
+            const olds = old instanceof PDFArray ? old.asArray() : (old ? [old] : []);
+            page.node.set(PDFName.of('Contents'), ctx.obj([...olds, stream]));
+        }
+
         async function downloadPdf() {
             if (!pdfBytes) return showToast('Load a PDF first');
             const btn = document.getElementById('download-btn');
@@ -2637,7 +2838,7 @@
                 const { PDFDocument, StandardFonts, rgb } = PDFLib;
                 const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
                 const page = doc.getPage(currentPage - 1);
-                if (page.getRotation().angle !== 0) throw new Error('rotated pages are not supported for export yet');
+                uprightPage(doc, page);
                 const cb = page.getCropBox();
                 const X = (x) => cb.x + x;
                 const Y = (y) => cb.y + cb.height - y;
@@ -2701,6 +2902,9 @@
                         name: `mapphotos-${timeStamp()}-${p.key}`
                     });
                 }
+                // View-angle arrows, on their own layer
+                const withView = dots.filter((p) => p.view);
+                if (withView.length) addArrowLayer(doc, page, withView, X, Y, dotR);
                 // Key page(s): the photos, side by side with their numbers
                 const placed = dots.filter((p) => p.preview);
                 if (placed.length) await addKeyPages(doc, placed.map((p) => ({ key: p.key, photo: p })), `${pdfName}`);
@@ -2930,6 +3134,7 @@
                         aspect_ratio: round(p.aspect),
                         placed: !!p.pos,
                         position: p.pos ? { x: round(p.pos.x), y: round(p.pos.y) } : null,
+                        view: p.view ? { angle_deg: p.view.deg, length: round(p.view.len) } : null,
                         key: p.key || null,
                         region: r ? r.label : null,
                         region_id: r ? r.id : null,
@@ -3016,6 +3221,7 @@
                     gps: jp.gps !== undefined ? jp.gps : (loaded ? loaded.gps : null),
                     camera: jp.camera !== undefined ? jp.camera : (loaded ? loaded.camera : null),
                     pos: jp.position ? { x: jp.position.x, y: jp.position.y } : null,
+                    view: jp.view && Number.isFinite(jp.view.angle_deg) && Number.isFinite(jp.view.length) ? { deg: jp.view.angle_deg, len: jp.view.length } : null,
                     tags: (jp.tags || []).filter((id) => tags.some((t) => t.id === id)),
                     key: Number.isInteger(jp.key) && jp.key > 0 ? jp.key : null,
                     missing: !image
